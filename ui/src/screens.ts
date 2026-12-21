@@ -1,5 +1,5 @@
 import { api, ApiError, type Database, type Me, type StorageTarget, type TestConnectionResult } from "./api.ts";
-import { announce, busyButton, emptyState, errorState, field, h, healthBadge, mark, textInput, toast } from "./dom.ts";
+import { announce, busyButton, emptyState, errorState, field, h, healthBadge, icon, mark, textInput, toast } from "./dom.ts";
 import { absoluteTime, formatBytes, formatDuration, formatInterval, relativeTime } from "./format.ts";
 import { navigate } from "./router.ts";
 import { apiCache, swr } from "./cache.ts";
@@ -282,58 +282,163 @@ function attentionQueue(databases: Database[], rerender: () => void): HTMLElemen
 export function overviewScreen(ctx: Ctx): HTMLElement {
   const root = h("div", {});
   const skeleton = h("div", { class: "skeleton", "aria-busy": "true", "aria-label": "Loading databases" },
-    h("div", { class: "skeleton-row" }), h("div", { class: "skeleton-row" }), h("div", { class: "skeleton-row" }));
-  root.append(h("div", { class: "page-head" }, h("div", {}, h("p", { class: "eyebrow" }, "Watch floor"))), skeleton);
+    h("div", { class: "skeleton-row" }), h("div", { class: "skeleton-row" }));
+  root.append(h("h1", { class: "page-title page-title-lg" }, "Databases"), skeleton);
 
   const render = (databases: Database[]) => {
-      const connectBtn = h("a", { class: "btn btn-primary", href: "#/connect" }, "Connect database");
-      const head = h("div", { class: "page-head" }, verdict(databases), connectBtn);
-      const parts: HTMLElement[] = [head];
-      const queue = attentionQueue(databases, ctx.rerender);
-      if (queue) parts.push(queue);
+    let query = "";
+    let status = "all";
+    let sort = "name";
+    let view: "grid" | "list" = "grid";
 
-      if (databases.length === 0) {
-        parts.push(h("section", { class: "section" },
-          emptyState("Connect your first database",
-            "Paste a connection string from Neon, Supabase, or any Postgres host. Sintry encrypts it, takes a backup now, and verifies the restore before calling anything healthy.",
-            h("a", { class: "btn btn-primary", href: "#/connect" }, "Connect database"))));
-      } else {
-        const bodyRows = databases.map((db) => {
-          const tr = h("tr", {},
-            h("td", { class: "cell-main" },
-              h("a", { class: "db-name", href: `#/databases/${db.id}` }, db.name),
-              h("div", { class: "db-meta" },
-                `${db.provider}${db.postgresVersion ? ` · Postgres ${db.postgresVersion}` : ""} · ${formatInterval(db.intervalMinutes)}`)),
-            h("td", { "data-label": "Health" }, healthBadge(db.health)),
-            h("td", { class: "num", "data-label": "Last verified", title: absoluteTime(db.lastVerifiedBackupAt) },
-              relativeTime(db.lastVerifiedBackupAt)),
-            h("td", { class: "num", "data-label": "Last backup", title: absoluteTime(db.lastBackupAt) },
-              relativeTime(db.lastBackupAt)),
-            h("td", { class: "num", "data-label": "Size" }, formatBytes(db.sizeBytes)),
-            h("td", { class: "num", "data-label": "Dump" }, formatDuration(db.lastDumpDurationMs)),
-          );
-          return tr;
-        });
-        const table = h("table", {},
-          h("caption", { class: "sr-only" }, "Databases, health, last verified backup, size and dump duration"),
-          h("thead", {}, h("tr", {},
-            h("th", { scope: "col" }, "Database"),
-            h("th", { scope: "col" }, "Health"),
-            h("th", { scope: "col", class: "num" }, "Last verified"),
-            h("th", { scope: "col", class: "num" }, "Last backup"),
-            h("th", { scope: "col", class: "num" }, "Size"),
-            h("th", { scope: "col", class: "num" }, "Dump"),
-          )),
-          h("tbody", {}, ...bodyRows),
-        );
-        parts.push(h("section", { class: "section", "aria-label": "All databases" },
-          h("div", { class: "section-head" },
-            h("h2", { class: "section-title" }, "All databases"),
-            h("span", { class: "eyebrow" }, `updated ${new Date().toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false })}`)),
-          h("div", { class: "ledger" }, table)));
+    const search = h("input", { class: "input toolbar-search", type: "search",
+      placeholder: "Search for a database", "aria-label": "Search for a database" }) as HTMLInputElement;
+    const statusSel = h("select", { class: "input toolbar-select", "aria-label": "Status" },
+      h("option", { value: "all" }, "Status"),
+      h("option", { value: "healthy" }, "Verified"),
+      h("option", { value: "failing" }, "Failing"),
+      h("option", { value: "degraded" }, "Needs attention"),
+      h("option", { value: "paused" }, "Paused"),
+      h("option", { value: "pending" }, "Pending")) as HTMLSelectElement;
+    const sortSel = h("select", { class: "input toolbar-select", "aria-label": "Sort databases" },
+      h("option", { value: "name" }, "Sorted by name"),
+      h("option", { value: "verified" }, "Sorted by last verified"),
+      h("option", { value: "size" }, "Sorted by size")) as HTMLSelectElement;
+    const gridBtn = h("button", { class: "icon-btn view-btn", type: "button",
+      "aria-label": "Grid view", "aria-pressed": "true" }, icon("grid", 16)) as HTMLButtonElement;
+    const listBtn = h("button", { class: "icon-btn view-btn", type: "button",
+      "aria-label": "List view", "aria-pressed": "false" }, icon("list", 16)) as HTMLButtonElement;
+    const body = h("div", {});
+
+    const statusLine = (db: Database): HTMLElement => {
+      if (db.health === "paused") return h("p", { class: "db-card-status" },
+        icon("pause", 16), h("span", {}, "Watching is paused"));
+      if (db.health === "failing") return h("p", { class: "db-card-status db-card-bad" },
+        h("span", { class: "health-dot health-dot-failing", "aria-hidden": "true" }),
+        h("span", {}, "Last backup or verification failed"));
+      if (db.health === "degraded") return h("p", { class: "db-card-status db-card-warn" },
+        h("span", { class: "health-dot health-dot-degraded", "aria-hidden": "true" }),
+        h("span", {}, "Latest copy is not freshly verified"));
+      if (db.health === "pending") return h("p", { class: "db-card-status" },
+        h("span", { class: "health-dot health-dot-pending", "aria-hidden": "true" }),
+        h("span", {}, "First backup on its way"));
+      return h("p", { class: "db-card-status" },
+        icon("shield", 16),
+        h("span", {}, `Verified ${relativeTime(db.lastVerifiedBackupAt)}`));
+    };
+
+    const card = (db: Database): HTMLElement => {
+      const menuBtn = h("button", { class: "icon-btn db-card-menu", type: "button",
+        "aria-label": `Actions for ${db.name}` }, icon("dots", 16));
+      menuBtn.addEventListener("click", async () => {
+        busyButton(menuBtn as HTMLButtonElement, true, "…");
+        try {
+          await api.backupNow(db.id);
+          toast(`Backup queued for ${db.name}. Verification follows automatically.`);
+          window.setTimeout(ctx.rerender, 2500);
+        } catch (error) { toast(errText(error), "error"); }
+        finally { busyButton(menuBtn as HTMLButtonElement, false); }
+      });
+      return h("article", { class: "db-card" },
+        h("div", { class: "db-card-top" },
+          h("div", {},
+            h("a", { class: "db-card-name", href: `#/databases/${db.id}` }, db.name),
+            h("p", { class: "db-card-meta" },
+              `${db.provider}${db.postgresVersion ? ` · Postgres ${db.postgresVersion}` : ""}`)),
+          menuBtn),
+        h("div", { class: "db-card-foot" },
+          statusLine(db),
+          h("span", { class: "db-card-size mono" }, formatBytes(db.sizeBytes))));
+    };
+
+    const draw = () => {
+      gridBtn.setAttribute("aria-pressed", view === "grid" ? "true" : "false");
+      listBtn.setAttribute("aria-pressed", view === "list" ? "true" : "false");
+      let rows = databases.filter((db) =>
+        (!query || db.name.toLowerCase().includes(query))
+        && (status === "all" || db.health === status));
+      rows = [...rows].sort((a, b) =>
+        sort === "size" ? (b.sizeBytes ?? 0) - (a.sizeBytes ?? 0)
+        : sort === "verified" ? String(b.lastVerifiedBackupAt ?? "").localeCompare(String(a.lastVerifiedBackupAt ?? ""))
+        : a.name.localeCompare(b.name));
+      if (rows.length === 0) {
+        body.replaceChildren(emptyState(
+          databases.length === 0 ? "Connect your first database" : "No databases match",
+          databases.length === 0
+            ? "Paste a connection string from Neon, Supabase, or any Postgres host. Sintry encrypts it, takes a backup now, and verifies the restore before calling anything healthy."
+            : "Try a different search or status filter.",
+          databases.length === 0
+            ? h("a", { class: "btn btn-primary", href: "#/connect" }, "Connect database") : undefined));
+        return;
       }
-      root.replaceChildren(...parts);
-      announce(`${databases.length} databases loaded.`);
+      if (view === "grid") {
+        body.replaceChildren(h("div", { class: "db-grid" }, ...rows.map(card)));
+      } else {
+        body.replaceChildren(h("div", { class: "ledger" },
+          h("table", {},
+            h("caption", { class: "sr-only" }, "Databases, health, last verified, size"),
+            h("thead", {}, h("tr", {},
+              h("th", { scope: "col" }, "Database"),
+              h("th", { scope: "col" }, "Health"),
+              h("th", { scope: "col", class: "num" }, "Last verified"),
+              h("th", { scope: "col", class: "num" }, "Last backup"),
+              h("th", { scope: "col", class: "num" }, "Size"),
+              h("th", { scope: "col", class: "num" }, "Dump"))),
+            h("tbody", {}, ...rows.map((db) => h("tr", {},
+              h("td", { class: "cell-main" },
+                h("a", { class: "db-name", href: `#/databases/${db.id}` }, db.name),
+                h("div", { class: "db-meta" },
+                  `${db.provider}${db.postgresVersion ? ` · Postgres ${db.postgresVersion}` : ""} · ${formatInterval(db.intervalMinutes)}`)),
+              h("td", { "data-label": "Health" }, healthBadge(db.health)),
+              h("td", { class: "num", "data-label": "Last verified", title: absoluteTime(db.lastVerifiedBackupAt) },
+                relativeTime(db.lastVerifiedBackupAt)),
+              h("td", { class: "num", "data-label": "Last backup", title: absoluteTime(db.lastBackupAt) },
+                relativeTime(db.lastBackupAt)),
+              h("td", { class: "num", "data-label": "Size" }, formatBytes(db.sizeBytes)),
+              h("td", { class: "num", "data-label": "Dump" }, formatDuration(db.lastDumpDurationMs)),
+            ))))));
+      }
+    };
+    search.addEventListener("input", () => { query = search.value.trim().toLowerCase(); draw(); });
+    statusSel.addEventListener("change", () => { status = statusSel.value; draw(); });
+    sortSel.addEventListener("change", () => { sort = sortSel.value; draw(); });
+    gridBtn.addEventListener("click", () => { view = "grid"; draw(); });
+    listBtn.addEventListener("click", () => { view = "list"; draw(); });
+
+    const verified = databases.filter((d) => d.health === "healthy").length;
+    const attention = databases.filter((d) => d.health === "failing" || d.health === "degraded").length;
+    const totalSize = databases.reduce((sum, d) => sum + (d.sizeBytes ?? 0), 0);
+    const plan = ctx.me.org.plan || "free";
+    const usageRow = (label: string, value: string) => h("div", { class: "usage-row" },
+      h("span", { class: "usage-dot", "aria-hidden": "true" }),
+      h("span", { class: "usage-label" }, label),
+      h("span", { class: "usage-value mono" }, value));
+
+    root.replaceChildren(
+      h("h1", { class: "page-title page-title-lg" }, "Databases"),
+      verdict(databases),
+      h("div", { class: "toolbar" },
+        h("label", { class: "toolbar-search-wrap" }, icon("search", 15), search),
+        statusSel, sortSel,
+        h("div", { class: "toolbar-right" },
+          gridBtn, listBtn,
+          h("a", { class: "btn btn-primary", href: "#/connect" }, icon("plus", 15), "Connect database"))),
+      body,
+      h("section", { class: "usage", "aria-label": "Plan usage" },
+        h("div", { class: "usage-head" },
+          h("div", {},
+            h("h2", { class: "usage-title" }, `${plan.charAt(0).toUpperCase()}${plan.slice(1)} plan usage`),
+            h("p", { class: "usage-sub" }, "Current billing cycle")),
+          h("a", { class: "btn btn-ghost btn-small", href: "#/settings" }, "Upgrade to Pro")),
+        usageRow("Backup storage", formatBytes(totalSize)),
+        usageRow("Databases watched", String(databases.length)),
+        usageRow("Verified databases", `${verified} / ${databases.length}`),
+        usageRow("Needs attention", String(attention)),
+        usageRow("Verification", "every backup, scratch restore"),
+      ),
+    );
+    draw();
+    announce(`${databases.length} databases loaded.`);
   };
   void swr("databases", () => api.databases().then((r) => r.databases), render)
     .catch((error: unknown) => {

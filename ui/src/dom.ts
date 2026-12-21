@@ -83,6 +83,22 @@ const ICON_PATHS: Record<string, string[]> = {
   check: ["M20 6 9 17l-5-5"],
   x: ["M18 6 6 18", "m6 6 12 12"],
   chevron: ["m9 18 6-6-6-6"],
+  home: ["m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z", "M9 22V12h6v10"],
+  chevrons: ["m7 15 5 5 5-5", "m7 9 5-5 5 5"],
+  refresh: ["M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8", "M21 3v5h-5", "M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16", "M8 16H3v5"],
+  shield: ["M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z", "m9 12 2 2 4-4"],
+  clock: ["M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Z", "M12 6v6l4 2"],
+  download: ["M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4", "m7 10 5 5 5-5", "M12 15V3"],
+  play: ["M6 4l14 8-14 8z"],
+  trash: ["M3 6h18", "M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6", "M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"],
+  filter: ["M22 3H2l8 9.46V19l4 2v-8.54Z"],
+  external: ["M15 3h6v6", "M10 14 21 3", "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"],
+  users: ["M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2", "M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z", "M22 21v-2a4 4 0 0 0-3-3.87", "M16 3.13a4 4 0 0 1 0 7.75"],
+  grid: ["M3 3h7v7H3z", "M14 3h7v7h-7z", "M14 14h7v7h-7z", "M3 14h7v7H3z"],
+  list: ["M8 6h13", "M8 12h13", "M8 18h13", "M3 6h.01", "M3 12h.01", "M3 18h.01"],
+  dots: ["M12 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z", "M12 6a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z", "M12 20a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z"],
+  pause: ["M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Z", "M10 15V9", "M14 15V9"],
+  book: ["M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"],
   globe: ["M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Z", "M2 12h20", "M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z"],
 };
 
@@ -137,7 +153,9 @@ export function announce(message: string): void {
 }
 
 export function toast(message: string, kind: "ok" | "error" = "ok"): void {
-  const el = h("div", { class: `toast toast-${kind}`, role: kind === "error" ? "alert" : "status" }, message);
+  const el = h("div", { class: `toast toast-${kind}`, role: kind === "error" ? "alert" : "status" },
+    h("span", { class: "toast-icon", "aria-hidden": "true" }, icon(kind === "error" ? "x" : "check", 14)),
+    h("span", { class: "toast-msg" }, message));
   document.body.append(el);
   announce(message);
   window.setTimeout(() => el.classList.add("toast-in"));
@@ -147,7 +165,7 @@ export function toast(message: string, kind: "ok" | "error" = "ok"): void {
 /** Native dialog with labelled title; returns close(). Focus returns to invoker. */
 export function openDialog(title: string, body: HTMLElement, invoker?: HTMLElement): () => void {
   const dialog = h("dialog", { class: "dialog", "aria-label": title }) as HTMLDialogElement;
-  const closeButton = h("button", { class: "btn btn-ghost btn-small", type: "button", "aria-label": "Close dialog" }, "Close");
+  const closeButton = h("button", { class: "icon-btn dialog-close", type: "button", "aria-label": "Close dialog" }, icon("x", 16));
   const close = () => { dialog.close(); dialog.remove(); invoker?.focus(); };
   closeButton.addEventListener("click", close);
   dialog.append(

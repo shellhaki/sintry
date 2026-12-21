@@ -6,7 +6,7 @@ import { connectScreen, loginScreen, overviewScreen, type Ctx } from "./screens.
 import { alertsScreen, settingsScreen, storageScreen } from "./settings.ts";
 import { landingScreen } from "./landing.ts";
 import { navigate, parseRoute, resolveRoute, type Route } from "./router.ts";
-import { prefetch } from "./cache.ts";
+import { swr } from "./cache.ts";
 
 const root = document.getElementById("app");
 if (!root) throw new Error("missing #app");
@@ -23,18 +23,12 @@ const ctx: Ctx = {
   rerender() { render(); },
 };
 
-const NAV: Array<{ path: string; label: string; icon: "database" | "storage" | "bell" | "settings"; routes: Route["name"][] }> = [
-  { path: "#/", label: "Databases", icon: "database", routes: ["overview", "database", "connect"] },
+const NAV: Array<{ path: string; label: string; icon: "home" | "database" | "storage" | "bell" | "settings"; routes: Route["name"][] }> = [
+  { path: "#/", label: "Databases", icon: "home", routes: ["overview", "database", "connect"] },
   { path: "#/storage", label: "Storage", icon: "storage", routes: ["storage"] },
   { path: "#/alerts", label: "Alerts", icon: "bell", routes: ["alerts"] },
   { path: "#/settings", label: "Settings", icon: "settings", routes: ["settings"] },
 ];
-
-const CRUMBS: Record<Route["name"], string> = {
-  overview: "Databases", connect: "Connect database", database: "Database",
-  storage: "Storage", alerts: "Alerts", settings: "Settings",
-  login: "Sign in", landing: "Welcome", "not-found": "Not found",
-};
 
 function openPalette(): void {
   const input = h("input", { class: "palette-input", type: "text", placeholder: "Jump to…",
@@ -86,77 +80,205 @@ window.addEventListener("keydown", (event) => {
   }
 });
 
+
+function avatarMenu(initial: string, doLogout: () => Promise<void>): HTMLElement {
+  const wrap = h("div", { class: "avatar-wrap" });
+  const btn = h("button", { class: "user-avatar", type: "button",
+    "aria-label": `Account menu: ${me?.user.email ?? ""}`, "aria-haspopup": "menu",
+    "aria-expanded": "false" }, initial) as HTMLButtonElement;
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  const name = (me?.user.email ?? "").split("@")[0] || "Account";
+  const item = (label: string, ic: "users" | "shield" | "book", href: string) =>
+    h("a", { class: "menu-item", href, role: "menuitem" }, icon(ic, 16), h("span", {}, label));
+  const themeRow = (label: string, selected: boolean) => {
+    const row = h("button", { class: "menu-theme", type: "button", role: "menuitemradio",
+      "aria-checked": selected ? "true" : "false" },
+      h("span", { class: `radio-dot${selected ? " radio-on" : ""}`, "aria-hidden": "true" }),
+      h("span", {}, label));
+    row.addEventListener("click", () => {
+      if (!selected) toast("Sintry is dark-only for now — Dark stays on.");
+      close();
+    });
+    return row;
+  };
+  const signOut = h("button", { class: "menu-item menu-signout", type: "button", role: "menuitem" },
+    h("span", {}, "Sign out"));
+  signOut.addEventListener("click", () => { close(); void doLogout(); });
+  const menu = h("div", { class: "avatar-menu", role: "menu", "aria-label": "Account" },
+    h("div", { class: "menu-head" },
+      h("p", { class: "menu-name" }, name),
+      h("p", { class: "menu-email" }, me?.user.email ?? "")),
+    h("div", { class: "menu-group" },
+      item("Account", "users", "#/settings"),
+      item("Feature previews", "shield", "#/welcome"),
+      item("Changelog", "book", "#/welcome")),
+    h("div", { class: "menu-group" },
+      h("p", { class: "menu-label" }, "Theme"),
+      themeRow("System", false), themeRow("Dark", true), themeRow("Light", false)),
+    h("div", { class: "menu-group" },
+      h("div", { class: "menu-tz" },
+        h("div", {}, h("p", { class: "menu-tz-title" }, "Timezone"),
+          h("p", { class: "menu-tz-value" }, `Auto (${tz})`)),
+        icon("chevron", 16)),
+      h("a", { class: "btn btn-primary menu-upgrade", href: "#/settings" }, "Upgrade to Pro")),
+    h("div", { class: "menu-group menu-group-last" }, signOut),
+  );
+  menu.style.display = "none";
+  const close = () => { menu.style.display = "none"; btn.setAttribute("aria-expanded", "false");
+    document.removeEventListener("click", outside); };
+  const outside = (e: MouseEvent) => { if (!wrap.contains(e.target as Node)) close(); };
+  btn.addEventListener("click", () => {
+    const open = menu.style.display === "none";
+    menu.style.display = open ? "" : "none";
+    btn.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open) document.addEventListener("click", outside);
+  });
+  menu.addEventListener("keydown", (e) => { if (e.key === "Escape") { close(); btn.focus(); } });
+  wrap.append(btn, menu);
+  return wrap;
+}
+
 function shell(route: Route, content: HTMLElement): HTMLElement {
-  const logout = h("button", { class: "side-item side-logout", type: "button" }, icon("logout"), h("span", {}, "Sign out"));
-  logout.addEventListener("click", async () => {
+  const doLogout = async () => {
     try { await api.logout(); } catch { /* session may already be gone */ }
     me = null;
     toast("Signed out.");
     navigate("#/welcome");
     render();
-  });
-  const paletteBtn = h("button", { class: "palette-trigger", type: "button",
-    "aria-label": "Open command palette" },
-    icon("search", 14), h("span", {}, "Jump to…"),
-    h("span", { class: "kbd-row" }, h("kbd", { class: "kbd" }, "⌘"), h("kbd", { class: "kbd" }, "K")));
-  paletteBtn.addEventListener("click", openPalette);
-  const orgInitial = (me?.org.name ?? "S").trim().charAt(0).toUpperCase() || "S";
-  const sidebar = h("aside", { class: "sidebar" },
-    h("div", { class: "side-brand" },
-      h("a", { class: "brand", href: "#/", "aria-label": "Sintry — databases" }, mark(22), h("span", {}, "sintry"))),
-    h("div", { class: "workspace", title: me?.org.name ?? "" },
-      h("span", { class: "workspace-avatar", "aria-hidden": "true" }, orgInitial),
-      h("span", { class: "workspace-name" }, me?.org.name ?? ""),
-      h("span", { class: "workspace-plan" }, "Workspace")),
-    paletteBtn,
-    h("nav", { class: "side-nav", "aria-label": "Primary" },
-      h("p", { class: "side-section" }, "Watch"),
-      ...NAV.map((item) => h("a", {
-        class: "side-item", href: item.path,
-        ...(item.routes.includes(route.name) ? { "aria-current": "page" } : {}),
-      }, icon(item.icon), h("span", {}, item.label)))),
-    h("div", { class: "side-foot" },
-      h("a", { class: "btn btn-primary btn-block", href: "#/connect" }, icon("plus", 15), "Connect database"),
-      h("a", { class: "side-item", href: "#/welcome" }, icon("globe"), h("span", {}, "Landing page")),
-      logout,
-      h("p", { class: "side-note" }, "Healthy means restore-tested.")),
-  );
-  const topbar = h("header", { class: "topbar" },
-    h("nav", { class: "crumbs", "aria-label": "Breadcrumb" },
-      h("a", { href: "#/" }, me?.org.name ?? "Sintry"),
-      h("span", { class: "crumb-sep", "aria-hidden": "true" }, "/"),
-      h("span", { "aria-current": "page" }, CRUMBS[route.name])),
-    h("span", { class: "topbar-status" },
-      h("span", { class: "health-dot health-dot-live", "aria-hidden": "true" }),
-      "Watching"),
-  );
-  const main = h("main", { class: "main", id: "main" }, content);
-  // Snappy: warm route data on hover/focus so the click renders instantly.
-  const PREFETCH: Record<string, () => void> = {
-    "#/": () => prefetch("databases", () => api.databases().then((r) => r.databases)),
-    "#/storage": () => prefetch("storage", () => api.storageTargets().then((r) => r.storageTargets)),
-    "#/alerts": () => prefetch("alerts", () => api.alerts().then((r) => r.alerts)),
-    "#/settings": () => prefetch("settings", async () => {
-      const [{ webhooks }, { auditEvents }] = await Promise.all([api.webhooks(), api.auditEvents(100)]);
-      return { webhooks, auditEvents };
-    }),
   };
-  for (const item of NAV) {
-    const warm = PREFETCH[item.path];
-    if (!warm) continue;
-    for (const link of Array.from(sidebar.querySelectorAll(`a[href="${item.path}"]`))) {
-      link.addEventListener("pointerenter", warm);
-      link.addEventListener("focus", warm);
-    }
-  }
+  const logout = h("button", { class: "rail-item", type: "button", "aria-label": "Sign out" },
+    icon("logout", 20), h("span", { class: "rail-tip" }, "Sign out"));
+  logout.addEventListener("click", () => void doLogout());
+  const orgInitial = (me?.org.name ?? "S").trim().charAt(0).toUpperCase() || "S";
+  const userInitial = (me?.user.email ?? "S").trim().charAt(0).toUpperCase() || "S";
+  const plan = (me?.org.plan ?? "free").toUpperCase();
+
+  // Icon rail (Studio NavigationBar): product areas, tooltips, account at foot.
+  const rail = h("nav", { class: "rail", "aria-label": "Primary" },
+    ...NAV.map((item) => h("a", {
+      class: "rail-item", href: item.path, "aria-label": item.label,
+      ...(item.routes.includes(route.name) ? { "aria-current": "page" } : {}),
+    }, icon(item.icon, 20), h("span", { class: "rail-tip" }, item.label))),
+    h("a", { class: "rail-item", href: "#/connect", "aria-label": "Connect database",
+      ...(route.name === "connect" ? { "aria-current": "page" } : {}) },
+      icon("plus", 20), h("span", { class: "rail-tip" }, "Connect database")),
+    h("div", { class: "rail-foot" },
+      h("a", { class: "rail-item", href: "#/welcome", "aria-label": "Landing page" },
+        icon("globe", 20), h("span", { class: "rail-tip" }, "Landing page")),
+      logout),
+  );
+
+  // Top bar (Studio header): logo / workspace switcher + plan badge left;
+  // Feedback, Search ⌘K, help, avatar right.
+  const searchBtn = h("button", { class: "top-search", type: "button", "aria-label": "Search (Command K)" },
+    icon("search", 14), h("span", {}, "Search..."),
+    h("span", { class: "kbd-row" }, h("kbd", { class: "kbd" }, "⌘K")));
+  searchBtn.addEventListener("click", openPalette);
+  const topbar = h("header", { class: "topbar" },
+    h("a", { class: "top-logo", href: "#/", "aria-label": "Sintry — databases" }, mark(24)),
+    h("span", { class: "crumb-sep", "aria-hidden": "true" }, "/"),
+    h("a", { class: "org-switch", href: "#/settings", title: "Workspace settings" },
+      h("span", { class: "org-avatar", "aria-hidden": "true" }, orgInitial),
+      h("span", { class: "org-name" }, me?.org.name ?? "Sintry"),
+      h("span", { class: "plan-badge" }, plan),
+      icon("chevrons", 14)),
+    h("div", { class: "top-actions" },
+      h("a", { class: "top-link", href: "#/welcome" }, "Feedback"),
+      searchBtn,
+      h("a", { class: "icon-btn", href: "#/alerts", "aria-label": "Help and alerts" },
+        h("span", { class: "help-mark", "aria-hidden": "true" }, "?")),
+      avatarMenu(userInitial, doLogout),
+    ),
+  );
+
+  // Secondary sidebar only inside a database / settings (Studio project view);
+  // org-level pages (Databases, Storage, Alerts) run full width like Projects.
+  const showSide = route.name !== "overview";
+  const side = showSide ? secondarySidebar(route) : null;
+
+  const main = h("main", { class: "main", id: "main" }, content);
   const mobileNav = h("nav", { class: "mobile-nav", "aria-label": "Primary" },
     ...NAV.map((item) => h("a", {
       class: "mobile-item", href: item.path,
       ...(item.routes.includes(route.name) ? { "aria-current": "page" } : {}),
     }, icon(item.icon, 19), h("span", {}, item.label))),
     h("a", { class: "mobile-item mobile-connect", href: "#/connect" }, icon("plus", 19), h("span", {}, "Connect")));
-  return h("div", { class: "shell" }, sidebar,
-    h("div", { class: "shell-main" }, topbar, main), mobileNav);
+  return h("div", { class: "shell" }, topbar,
+    h("div", { class: "shell-body" }, rail,
+      ...(side ? [side] : []),
+      h("div", { class: "shell-main" }, main)),
+    mobileNav, noticeCard());
+}
+
+function noticeCard(): HTMLElement {
+  const card = h("aside", { class: "notice-card", "aria-label": "Notice" },
+    h("div", { class: "notice-card-head" },
+      h("span", { class: "notice-badge" }, "NOTICE"),
+      (() => { const x = h("button", { class: "icon-btn", type: "button", "aria-label": "Dismiss notice" }, icon("x", 14));
+        x.addEventListener("click", () => { sessionStorage.setItem("sintry-notice", "1"); card.remove(); });
+        return x; })()),
+    h("p", { class: "notice-card-title" }, "Healthy means restore-tested"),
+    h("p", { class: "notice-card-body" },
+      "A database only counts as verified when its latest backup restored cleanly in a scratch database."),
+    h("a", { class: "btn btn-ghost btn-small", href: "#/welcome" }, "Learn more"));
+  if (sessionStorage.getItem("sintry-notice")) card.style.display = "none";
+  return card;
+}
+
+function secondarySidebar(route: Route): HTMLElement {
+  const list = h("div", { class: "side-list" }, h("p", { class: "side-empty" }, "Loading…"));
+  const search = h("input", { class: "input side-search", type: "search",
+    placeholder: "Search databases", "aria-label": "Search databases" }) as HTMLInputElement;
+  let databases: Array<{ id: string; name: string; provider: string; health: string }> = [];
+  const draw = () => {
+    const q = search.value.trim().toLowerCase();
+    const rows = databases.filter((d) => !q || d.name.toLowerCase().includes(q));
+    list.replaceChildren(...(rows.length === 0
+      ? [h("p", { class: "side-empty" }, q ? "No databases match." : "No databases yet.")]
+      : rows.map((db) => h("a", {
+          class: "side-db", href: `#/databases/${db.id}`,
+          ...(route.name === "database" && route.id === db.id ? { "aria-current": "page" } : {}),
+        },
+        h("span", { class: `health-dot health-dot-${db.health}`, "aria-hidden": "true" }),
+        h("span", { class: "side-db-name" }, db.name),
+        h("span", { class: "side-db-meta" }, db.provider)))));
+  };
+  search.addEventListener("input", draw);
+  void swr("databases", () => api.databases().then((r) => r.databases), (dbs) => {
+    databases = dbs; draw();
+  }).catch(() => { list.replaceChildren(h("p", { class: "side-empty" }, "Could not load.")); });
+
+  const orgNav = (active: string) => h("nav", { class: "side-nav", "aria-label": "Workspace" },
+    ...([
+      ["#/", "Databases", "home"], ["#/settings", "Members", "users"],
+      ["#/storage", "Storage", "storage"], ["#/alerts", "Alerts", "bell"],
+      ["#/", "Usage", "clock"], ["#/settings", "Workspace Settings", "settings"],
+    ] as const).map(([path, label, ic]) => h("a", {
+      class: "side-item", href: path,
+      ...(label === active ? { "aria-current": "page" } : {}),
+    }, icon(ic, 16), h("span", {}, label))));
+  const sections = route.name === "database" || route.name === "connect"
+    ? h("div", {},
+        h("div", { class: "side-head" },
+          h("span", { class: "side-title" }, "Databases"),
+          h("a", { class: "icon-btn", href: "#/connect", "aria-label": "Connect database" }, icon("plus", 16))),
+        search, list,
+        h("div", { class: "side-divider" }),
+        orgNav(route.name === "connect" ? "Databases" : ""))
+    : route.name === "settings"
+      ? h("nav", { class: "side-nav", "aria-label": "Account settings" },
+          h("a", { class: "side-back", href: "#/" }, icon("chevron", 14), h("span", {}, "Back to dashboard")),
+          h("p", { class: "side-section" }, "ACCOUNT SETTINGS"),
+          h("a", { class: "side-item", href: "#/settings", "aria-current": "page" }, h("span", {}, "Preferences")),
+          h("a", { class: "side-item", href: "#/settings" }, h("span", {}, "Members")),
+          h("a", { class: "side-item", href: "#/settings" }, h("span", {}, "Security")),
+          h("a", { class: "side-item", href: "#/settings" }, h("span", {}, "API tokens")),
+          h("p", { class: "side-section" }, "LOGS"),
+          h("a", { class: "side-item", href: "#/settings" }, h("span", {}, "Audit Logs")),
+          h("div", { class: "side-divider" }),
+          orgNav("Workspace Settings"))
+      : orgNav(route.name === "storage" ? "Storage" : "Alerts");
+  return h("aside", { class: "sidebar" }, sections);
 }
 
 function render(): void {

@@ -330,7 +330,7 @@ export function databaseScreen(ctx: Ctx, id: string): HTMLElement {
         } catch (error) { toast(errText(error), "error"); busyButton(backupBtn, false); }
       });
 
-      const tabNames = ["Backups", "Policy", "Settings"] as const;
+      const tabNames = ["Backups", "Verification", "Policy", "Settings"] as const;
       const tabBar = h("div", { class: "tabs", role: "tablist", "aria-label": "Database sections" });
       const tabBody = h("div", { role: "tabpanel" });
       const renderTab = (name: typeof tabNames[number]) => {
@@ -338,7 +338,7 @@ export function databaseScreen(ctx: Ctx, id: string): HTMLElement {
           button.setAttribute("aria-selected", button.textContent === name ? "true" : "false");
         }
         tabBody.replaceChildren(
-          name === "Backups" ? backupsTab(db, backupsResult.backups)
+          name === "Backups" || name === "Verification" ? backupsTab(db, backupsResult.backups)
           : name === "Policy" ? policyTab(db, policy, ctx.rerender)
           : settingsTab(db, ctx));
       };
@@ -348,20 +348,21 @@ export function databaseScreen(ctx: Ctx, id: string): HTMLElement {
         tabBar.append(button);
       }
 
-      const summary = h("div", { class: "panel", style: "margin-bottom:26px" },
-        h("div", { style: "display:flex;gap:22px;align-items:center;flex-wrap:wrap" },
-          mark(72, db.health),
-          h("dl", { class: "kv", style: "flex:1;min-width:260px" },
-            h("dt", {}, "Last verified"),
-            h("dd", {}, db.lastVerifiedBackupAt
-              ? `${relativeTime(db.lastVerifiedBackupAt)} · ${absoluteTime(db.lastVerifiedBackupAt)}`
-              : "not yet — no backup has passed verification"),
-            h("dt", {}, "Last backup"),
-            h("dd", {}, db.lastBackupAt ? `${relativeTime(db.lastBackupAt)} · ${absoluteTime(db.lastBackupAt)}` : "never"),
-            h("dt", {}, "Interval"), h("dd", {}, formatInterval(db.intervalMinutes)),
-            h("dt", {}, "Measured size"), h("dd", { class: "mono" }, formatBytes(db.sizeBytes)),
-            h("dt", {}, "Dump duration"), h("dd", { class: "mono" }, formatDuration(db.lastDumpDurationMs)),
-          )));
+      const stat = (label: string, value: string, sub: string) =>
+        h("div", { class: "stat-card" },
+          h("p", { class: "stat-label" }, label),
+          h("p", { class: "stat-value" }, value),
+          h("p", { class: "stat-sub" }, sub));
+      const summary = h("div", { class: "stat-grid" },
+        stat("Last verified",
+          db.lastVerifiedBackupAt ? relativeTime(db.lastVerifiedBackupAt) : "Not yet",
+          db.lastVerifiedBackupAt ? absoluteTime(db.lastVerifiedBackupAt) : "No backup has passed verification"),
+        stat("Last backup",
+          db.lastBackupAt ? relativeTime(db.lastBackupAt) : "Never",
+          db.lastBackupAt ? absoluteTime(db.lastBackupAt) : "First backup queued"),
+        stat("Measured size", formatBytes(db.sizeBytes), `Dump ${formatDuration(db.lastDumpDurationMs)}`),
+        stat("Interval", formatInterval(db.intervalMinutes), "Slows automatically for large dumps"),
+      );
 
       root.replaceChildren(
         h("p", { style: "margin-bottom:16px" }, h("a", { class: "muted", href: "#/" }, "← All databases")),
