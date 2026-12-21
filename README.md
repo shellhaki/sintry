@@ -108,8 +108,8 @@ containerised Bun services and everything else stays on Cloudflare. Details and 
 
 ## Start building
 
-This repository currently holds the specification and the brand system; the application code lands
-week by week against the build plan. The rough solo order is eight weeks to billing, hardening and a
+The backend is built: Hono + Bun + Zod API for Cloudflare Workers, plus Bun backup/verify
+workers. See [`docs/backend.md`](docs/backend.md) to run and deploy it. The dashboard comes later. The rough solo order is eight weeks to billing, hardening and a
 private beta with five users:
 
 1. **Week 1** — schema, auth, API skeleton, job queue
@@ -130,8 +130,9 @@ Dashboard → Secrets for the Sintry project's `default` environment.
 
 ## Status
 
-Pre-build. Specification and brand system are in place; implementation has not started. Pricing in
-the spec is a hypothesis to test with the first ten users, not a published plan.
+Backend implemented and test-covered; not yet deployed. Real Neon, a live backup against a
+customer database, and the Cloudflare deploy are still to verify once secrets are filled in Envi.
+Pricing in the spec is a hypothesis to test with the first ten users, not a published plan.
 
 ## Brand
 
