@@ -6,6 +6,24 @@
 <title>Sintry — verified Postgres backups</title>
 <meta name="description" content="Scheduled, encrypted, restore-tested Postgres backups in storage you control.">
 <meta name="theme-color" content="#fdfdfd">
+<script>
+/* Resolve theme before first paint: stored pref, else system. */
+(function () {
+  var pref = "system";
+  try {
+    var raw = localStorage.getItem("sintry-theme");
+    if (raw === "light" || raw === "dark" || raw === "system") pref = raw;
+  } catch (e) { /* private mode */ }
+  var dark = pref === "dark" ||
+    (pref === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  var root = document.documentElement;
+  root.dataset.theme = dark ? "dark" : "light";
+  root.dataset.themePref = pref;
+  root.style.colorScheme = dark ? "dark" : "light";
+  var meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", dark ? "#171717" : "#fdfdfd");
+})();
+</script>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="/fonts/InterVariable.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/styles.css">

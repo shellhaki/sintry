@@ -7,6 +7,9 @@ import { alertsScreen, settingsScreen, storageScreen } from "./settings.ts";
 import { landingScreen } from "./landing.ts";
 import { navigate, parseRoute, resolveRoute, type Route } from "./router.ts";
 import { swr } from "./cache.ts";
+import { applyTheme, initTheme, themePref, themeToggle, type ThemePref } from "./theme.ts";
+
+initTheme();
 
 const root = document.getElementById("app");
 if (!root) throw new Error("missing #app");
@@ -91,15 +94,13 @@ function avatarMenu(initial: string, doLogout: () => Promise<void>): HTMLElement
   const name = (me?.user.email ?? "").split("@")[0] || "Account";
   const item = (label: string, ic: "users" | "shield" | "book", href: string) =>
     h("a", { class: "menu-item", href, role: "menuitem" }, icon(ic, 16), h("span", {}, label));
-  const themeRow = (label: string, selected: boolean) => {
+  const themeRow = (label: string, pref: ThemePref) => {
+    const selected = themePref() === pref;
     const row = h("button", { class: "menu-theme", type: "button", role: "menuitemradio",
       "aria-checked": selected ? "true" : "false" },
       h("span", { class: `radio-dot${selected ? " radio-on" : ""}`, "aria-hidden": "true" }),
       h("span", {}, label));
-    row.addEventListener("click", () => {
-      if (!selected) toast("Sintry is dark-only for now — Dark stays on.");
-      close();
-    });
+    row.addEventListener("click", () => { applyTheme(pref); close(); });
     return row;
   };
   const signOut = h("button", { class: "menu-item menu-signout", type: "button", role: "menuitem" },
@@ -115,7 +116,7 @@ function avatarMenu(initial: string, doLogout: () => Promise<void>): HTMLElement
       item("Changelog", "book", "#/welcome")),
     h("div", { class: "menu-group" },
       h("p", { class: "menu-label" }, "Theme"),
-      themeRow("System", false), themeRow("Dark", true), themeRow("Light", false)),
+      themeRow("System", "system"), themeRow("Dark", "dark"), themeRow("Light", "light")),
     h("div", { class: "menu-group" },
       h("div", { class: "menu-tz" },
         h("div", {}, h("p", { class: "menu-tz-title" }, "Timezone"),
@@ -187,6 +188,7 @@ function shell(route: Route, content: HTMLElement): HTMLElement {
     h("div", { class: "top-actions" },
       h("a", { class: "top-link", href: "#/welcome" }, "Feedback"),
       searchBtn,
+      themeToggle("icon-btn theme-toggle-btn"),
       h("a", { class: "icon-btn", href: "#/alerts", "aria-label": "Help and alerts" },
         h("span", { class: "help-mark", "aria-hidden": "true" }, "?")),
       avatarMenu(userInitial, doLogout),

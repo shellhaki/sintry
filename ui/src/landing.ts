@@ -1,4 +1,5 @@
 import { h, healthBadge, icon, mark } from "./dom.ts";
+import { themeToggle } from "./theme.ts";
 
 /**
  * Public landing (v12). Structure/style mapped slot-for-slot from the
@@ -398,6 +399,7 @@ export function landingScreen({ signedIn = false, onConnect }: { signedIn?: bool
           navLink("Docs", "examples"),
           navLink("Blog", "community")),
         h("div", { class: "sb-nav-actions" },
+          themeToggle("sb-theme-toggle"),
           h("a", { class: "sb-github", href: REPO, target: "_blank", rel: "noreferrer",
             "aria-label": "Sintry on GitHub" }, icon("code", 16), h("span", {}, "GitHub")),
           signedIn
@@ -408,6 +410,7 @@ export function landingScreen({ signedIn = false, onConnect }: { signedIn?: bool
     h("main", {},
       /* hero */
       h("section", { class: "sb-hero" },
+        h("div", { class: "sb-hero-rings", "aria-hidden": "true" }),
         h("div", { class: "sb-container sb-hero-grid" },
           h("h1", { class: "sb-h1" }, twoTone("Back up in minutes.", "Restore with proof.")),
           h("div", { class: "sb-hero-side" },
@@ -421,7 +424,22 @@ export function landingScreen({ signedIn = false, onConnect }: { signedIn?: bool
               " — for Neon, Supabase, Railway and any Postgres 14–17."),
             h("div", { class: "sb-hero-actions" },
               primary("Connect a database"),
-              secondary("See how verification works", "product"))))),
+              secondary("See how verification works", "product")))),
+        h("div", { class: "sb-container" },
+          h("div", { class: "sb-proof-ticker rv", role: "list",
+              "aria-label": "Example verification proofs" },
+            ...([
+              ["production", "verified 4 min ago", "sha256 9f2c…a41b", true],
+              ["billing", "verified 19 min ago", "128,400 rows counted", true],
+              ["analytics", "verified 1 hour ago", "restore exited cleanly", true],
+              ["staging", "proof failed — paged", "last good copy 09:02", false],
+            ] as Array<[string, string, string, boolean]>).map(([db, state, proof, ok]) =>
+              h("div", { class: "sb-ticker-item", role: "listitem" },
+                h("span", { class: ok ? "sb-ticker-dot sb-ticker-ok" : "sb-ticker-dot sb-ticker-bad",
+                  "aria-hidden": "true" }),
+                h("span", { class: "sb-ticker-db" }, db),
+                h("span", { class: "sb-ticker-state" }, state),
+                h("code", { class: "sb-ticker-proof" }, proof)))))),
 
       /* product bento */
       h("section", { class: "sb-section", id: "product" },
@@ -575,7 +593,7 @@ export function landingScreen({ signedIn = false, onConnect }: { signedIn?: bool
               ...links.map(([label, target]) => navLink(label, target, "sb-footer-link"))))),
         h("div", { class: "sb-footer-base" },
           h("p", {}, "© 2026 Sintry. Healthy means restore-tested — never assumed."),
-          h("p", { class: "sb-theme-note" }, icon("check", 14), " Light landing · dark dashboard")))),
+          h("p", { class: "sb-theme-note" }, icon("check", 14), " Light and dark, your call")))),
   );
 
   // Example guide buttons scroll to the code examples for that stack.
