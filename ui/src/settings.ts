@@ -376,7 +376,7 @@ export function settingsScreen(ctx: Ctx, section: SettingsSection = "preferences
             h("b", {}, invite.email),
             h("span", { class: "pill pill-warn", style: "margin-left:8px" }, "Pending"),
             h("div", { class: "db-meta" },
-              `invited ${relativeTime(invite.createdAt)} · expires ${relativeTime(invite.expiresAt)}`)),
+              `invited ${relativeTime(invite.createdAt)} · expires ${absoluteTime(invite.expiresAt)}`)),
           h("td", { "data-label": "Role" }, h("span", { class: "pill" }, invite.role)),
           h("td", { class: "num", "data-label": "Last sign-in" }, "—"),
           h("td", { class: "num", "data-label": "Action" }, canManage ? revoke : null));
