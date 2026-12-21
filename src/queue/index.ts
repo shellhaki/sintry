@@ -56,7 +56,7 @@ export async function enqueue(
   // payload a second time, storing a JSON string instead of an object.
   const rows = await db.query<IdRow>(
     `INSERT INTO jobs (kind, payload, database_id, org_id, run_at, max_attempts)
-     VALUES ($1, $2::text::jsonb, $3, $6, COALESCE($4::timestamptz, now()), $5)
+     VALUES ($1, $2::text::jsonb, $3::uuid, $6::uuid, COALESCE($4::timestamptz, now()), $5)
      RETURNING id`,
     [
       parsedKind,
@@ -150,7 +150,7 @@ export async function complete(
         SET status = 'succeeded', locked_by = NULL, locked_at = NULL,
             completed_at = now(), last_error = NULL
       WHERE id = $1 AND status = 'running'
-        AND ($2::text IS NULL OR locked_by = $2)
+        AND ($2::text IS NULL OR locked_by = $2::text)
       RETURNING id`,
     [jobId, workerId ?? null],
   );
@@ -206,7 +206,7 @@ export async function fail(
             completed_at = CASE WHEN attempts >= max_attempts OR $8::boolean
                                 THEN $3::timestamptz ELSE NULL END
       WHERE id = $1 AND status = 'running'
-        AND ($7::text IS NULL OR locked_by = $7)
+        AND ($7::text IS NULL OR locked_by = $7::text)
       RETURNING status, attempts`,
     [jobId, error, now.toISOString(), BACKOFF_BASE_MS, BACKOFF_CAP_MS, jitter, opts?.workerId ?? null, opts?.permanent ?? false],
   );
@@ -297,7 +297,7 @@ export async function enqueueIfAbsent(
       const rows = await db.query<IdRow>(
         `SELECT id FROM jobs
           WHERE kind = $1 AND status IN ('queued', 'running')
-            AND payload ->> $2 = $3
+            AND payload ->> $2::text = $3::text
           ORDER BY created_at ASC LIMIT 1`,
         [kind, keyField, keyValue],
       );

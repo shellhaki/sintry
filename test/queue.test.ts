@@ -211,11 +211,23 @@ describe.skipIf(!TEST_URL)("queue against Postgres", () => {
   test("concurrent claims never hand out the same job twice", async () => {
     const db = await freshDb();
     try {
+      // Distinct databases: queued backup jobs dedupe per database, and
+      // verify jobs claim one at a time (shared scratch), by design.
+      const orgs = await db.query<{ id: string }>("SELECT id FROM orgs LIMIT 1");
+      const databaseIds: string[] = [];
       for (let i = 0; i < 6; i++) {
-        await enqueue(db, "verify", { databaseId: DB_ID });
+        const id = crypto.randomUUID();
+        databaseIds.push(id);
+        await db.query(
+          `INSERT INTO databases
+             (id, org_id, name, provider, connection_string_encrypted, status)
+           VALUES ($1, $2, 'db', 'generic', 'ciphertext', 'watching')`,
+          [id, orgs[0]?.id],
+        );
+        await enqueue(db, "backup", { databaseId: id });
       }
       const claimed = await Promise.all(
-        Array.from({ length: 6 }, (_, i) => claim(db, `w${i}`, ["verify"])),
+        Array.from({ length: 6 }, (_, i) => claim(db, `w${i}`, ["backup"])),
       );
       const ids = claimed.map((j) => j?.id);
       expect(new Set(ids).size).toBe(6);
@@ -229,9 +241,10 @@ describe.skipIf(!TEST_URL)("queue against Postgres", () => {
     const db = await freshDb();
     try {
       await enqueue(db, "backup", { databaseId: DB_ID });
+      const first = await claim(db, "w1", ["backup"]);
+      // A second backup queued while the first runs must not start yet.
       await enqueue(db, "backup", { databaseId: DB_ID });
       const other = await enqueue(db, "backup", { databaseId: DB_ID_2 });
-      const first = await claim(db, "w1", ["backup"]);
       expect(first?.payload.databaseId).toBe(DB_ID);
       const second = await claim(db, "w2", ["backup"]);
       // Skips the duplicate for DB_ID, claims the other database's backup.

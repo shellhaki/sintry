@@ -85,7 +85,7 @@ export async function runPruneJob(
 
   const rows = await db.query<PrunableRow>(
     `SELECT b.id, b.created_at, b.status, b.object_key,
-            COALESCE(b.storage_target_id, $2) AS storage_target_id,
+            COALESCE(b.storage_target_id, $2::uuid) AS storage_target_id,
             EXISTS (
               SELECT 1 FROM verifications v
                WHERE v.backup_id = b.id AND v.status = 'passed'
