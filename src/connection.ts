@@ -1,4 +1,5 @@
 import { SintryError, type Provider } from "./contracts.ts";
+import { assertPublicHost } from "./ssrf.ts";
 
 /**
  * Pure parsing of a customer Postgres connection string.
@@ -29,7 +30,28 @@ function decode(part: string, what: string): string {
   }
 }
 
-export function parseConnectionString(input: string): ParsedConnection {
+export interface ParseConnectionOptions {
+  /**
+   * Strict mode (API create/rotate/restore + worker use): reject private
+   * hosts, unknown query params, and sslmode weaker than require.
+   * Without it the parser only warns (legacy/display parsing).
+   */
+  enforce?: boolean | undefined;
+  /** Dev/preview only (SINTRY_ALLOW_PRIVATE_HOSTS=1): seeded private hosts. */
+  allowPrivateHosts?: boolean | undefined;
+}
+
+const ALLOWED_QUERY_PARAMS = new Set([
+  "sslmode",
+  "connect_timeout",
+  "application_name",
+  "channel_binding",
+]);
+
+export function parseConnectionString(
+  input: string,
+  opts: ParseConnectionOptions = {},
+): ParsedConnection {
   const trimmed = input.trim();
   if (!/^postgres(ql)?:\/\//i.test(trimmed)) {
     throw invalid(
@@ -68,6 +90,27 @@ export function parseConnectionString(input: string): ParsedConnection {
 
   const sslmodeRaw = url.searchParams.get("sslmode");
   const sslmode = sslmodeRaw === null ? null : sslmodeRaw.toLowerCase();
+
+  if (opts.enforce) {
+    for (const key of url.searchParams.keys()) {
+      if (!ALLOWED_QUERY_PARAMS.has(key.toLowerCase())) {
+        throw invalid(
+          `That connection string has an unsupported option (${key.toLowerCase()}). Remove it and use only sslmode=require; options like host or sslcert can redirect the connection.`,
+        );
+      }
+    }
+    if (url.hash) {
+      throw invalid("That connection string has a # fragment. Remove everything after the # and copy it again.");
+    }
+    assertPublicHost(host, { allowPrivateHosts: opts.allowPrivateHosts });
+    if (!opts.allowPrivateHosts) {
+      if (sslmode !== "require" && sslmode !== "verify-ca" && sslmode !== "verify-full") {
+        throw invalid(
+          "That connection string must require TLS: add ?sslmode=require (or verify-full where your provider supports it). Sintry will not send credentials over an unencrypted connection.",
+        );
+      }
+    }
+  }
 
   const warnings: string[] = [];
 

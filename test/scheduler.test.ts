@@ -101,12 +101,31 @@ interface Insert {
 
 class FakeDb implements Db {
   inserts: Insert[] = [];
+  alerts: unknown[][] = [];
+  failForDatabaseId: string | null = null;
   constructor(private rows: Record<string, unknown>[]) {}
   async query<R extends Record<string, unknown>>(
     text: string,
     params?: unknown[],
   ): Promise<R[]> {
+    if (text.includes("INSERT INTO alerts")) {
+      this.alerts.push(params ?? []);
+      return [{ id: crypto.randomUUID() }] as unknown as R[];
+    }
+    if (
+      text.includes("SELECT id FROM jobs") ||
+      text.includes("FROM alerts") ||
+      text.includes("FROM webhooks") ||
+      text.includes("FROM users") ||
+      text.startsWith("UPDATE")
+    ) {
+      return [] as unknown as R[];
+    }
     if (text.includes("INSERT INTO jobs")) {
+      const payload = JSON.parse(String((params ?? [])[1])) as { databaseId?: string };
+      if (this.failForDatabaseId && payload.databaseId === this.failForDatabaseId) {
+        throw new Error("enqueue exploded for this database");
+      }
       const p = params ?? [];
       this.inserts.push({
         kind: String(p[0]),
@@ -128,6 +147,11 @@ function tickRow(over: Record<string, unknown>): Record<string, unknown> {
     last_backup_started_at: null,
     backup_active: false,
     prune_today: true,
+    name: "app-db",
+    min_interval_minutes: 15,
+    last_success_at: null,
+    created_at: NOW.toISOString(),
+    consecutive_failures: 0,
     ...over,
   };
 }
@@ -136,7 +160,7 @@ describe("runSchedulerTick", () => {
   test("enqueues a due database with jittered run_at in [now, now+5m)", async () => {
     const db = new FakeDb([tickRow({})]);
     const result = await runSchedulerTick(db, NOW);
-    expect(result).toEqual({ enqueued: 1, skippedRunning: 0 });
+    expect(result).toEqual({ enqueued: 1, skippedRunning: 0, errors: 0 });
     expect(db.inserts).toHaveLength(1);
     expect(db.inserts[0]?.kind).toBe("backup");
     const runAt = new Date(db.inserts[0]?.runAt ?? "").getTime();
@@ -147,7 +171,7 @@ describe("runSchedulerTick", () => {
   test("skips a due database with a queued/running backup job", async () => {
     const db = new FakeDb([tickRow({ backup_active: true })]);
     const result = await runSchedulerTick(db, NOW);
-    expect(result).toEqual({ enqueued: 0, skippedRunning: 1 });
+    expect(result).toEqual({ enqueued: 0, skippedRunning: 1, errors: 0 });
     expect(db.inserts).toHaveLength(0);
   });
 
@@ -162,7 +186,7 @@ describe("runSchedulerTick", () => {
       }),
     ]);
     const result = await runSchedulerTick(db, NOW);
-    expect(result).toEqual({ enqueued: 0, skippedRunning: 0 });
+    expect(result).toEqual({ enqueued: 0, skippedRunning: 0, errors: 0 });
     expect(db.inserts).toHaveLength(0);
   });
 
@@ -174,7 +198,7 @@ describe("runSchedulerTick", () => {
       }),
     ]);
     const result = await runSchedulerTick(db, NOW);
-    expect(result).toEqual({ enqueued: 1, skippedRunning: 0 });
+    expect(result).toEqual({ enqueued: 1, skippedRunning: 0, errors: 0 });
     expect(db.inserts[0]?.kind).toBe("prune");
   });
 
@@ -183,6 +207,7 @@ describe("runSchedulerTick", () => {
     expect(await runSchedulerTick(db, NOW)).toEqual({
       enqueued: 0,
       skippedRunning: 0,
+      errors: 0,
     });
   });
 });
@@ -220,11 +245,11 @@ describe.skipIf(!TEST_URL)("runSchedulerTick against Postgres", () => {
 
       const first = await runSchedulerTick(db, new Date());
       // 1 backup + 1 prune for the watching database; paused one ignored.
-      expect(first).toEqual({ enqueued: 2, skippedRunning: 0 });
+      expect(first).toEqual({ enqueued: 2, skippedRunning: 0, errors: 0 });
 
       const second = await runSchedulerTick(db, new Date());
       // Backup already queued (skipped), prune already queued today.
-      expect(second).toEqual({ enqueued: 0, skippedRunning: 1 });
+      expect(second).toEqual({ enqueued: 0, skippedRunning: 1, errors: 0 });
 
       const jobs = await db.query<{ kind: string; database_id: string }>(
         "SELECT kind, database_id FROM jobs ORDER BY kind",
@@ -234,5 +259,52 @@ describe.skipIf(!TEST_URL)("runSchedulerTick against Postgres", () => {
     } finally {
       await db.close();
     }
+  });
+});
+
+describe("runSchedulerTick completeness", () => {
+  test("min_interval_minutes floor is wired into due calculation", async () => {
+    const db = new FakeDb([tickRow({
+      interval_minutes: 15,
+      min_interval_minutes: 240,
+      last_backup_started_at: new Date(NOW.getTime() - 60 * MIN).toISOString(),
+      last_success_at: new Date(NOW.getTime() - 60 * MIN).toISOString(),
+    })]);
+    const result = await runSchedulerTick(db, NOW);
+    expect(result.enqueued).toBe(0);
+  });
+
+  test("backup_overdue alert dispatched when no success within 2x interval", async () => {
+    const db = new FakeDb([tickRow({
+      interval_minutes: 60,
+      last_backup_started_at: new Date(NOW.getTime() - 30 * MIN).toISOString(),
+      last_success_at: new Date(NOW.getTime() - 3 * 60 * MIN).toISOString(),
+    })]);
+    await runSchedulerTick(db, NOW);
+    expect(db.alerts.map((a) => a[2])).toContain("backup_overdue");
+  });
+
+  test("connection_broken alert after repeated failures", async () => {
+    const db = new FakeDb([tickRow({
+      interval_minutes: 60,
+      last_backup_started_at: NOW.toISOString(),
+      last_success_at: new Date(NOW.getTime() - 30 * MIN).toISOString(),
+      consecutive_failures: 3,
+    })]);
+    await runSchedulerTick(db, NOW);
+    expect(db.alerts.map((a) => a[2])).toContain("connection_broken");
+  });
+
+  test("one database error does not stop the tick for others", async () => {
+    const badId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const goodId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const db = new FakeDb([
+      tickRow({ id: badId }),
+      tickRow({ id: goodId }),
+    ]);
+    db.failForDatabaseId = badId;
+    const result = await runSchedulerTick(db, NOW);
+    expect(result.errors).toBe(1);
+    expect(db.inserts.map((i) => i.payload.databaseId)).toContain(goodId);
   });
 });

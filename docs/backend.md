@@ -24,13 +24,20 @@ no committed values.
 
 Required: `DATABASE_URL` (Neon pooled, API), `DATABASE_URL_DIRECT` (Neon direct,
 workers/migrations/scheduler), `SINTRY_MASTER_KEY` (base64, 32 bytes),
-`SESSION_SECRET` (16+ chars).
+`SESSION_SECRET` (32+ chars).
 
 Optional: `EMAIL_PROVIDER_API_KEY`, `ALERT_FROM_EMAIL` (Resend-style email),
 `STORAGE_ENDPOINT`, `STORAGE_BUCKET`, `STORAGE_ACCESS_KEY_ID`,
 `STORAGE_SECRET_ACCESS_KEY`, `STORAGE_REGION` (Sintry-managed S3-compatible bucket;
 leave empty for bring-your-own-bucket only), `APP_URL`, `SCRATCH_DATABASE_URL`
 (worker only: throwaway Postgres for verification restores).
+Partial config is an error: the four `STORAGE_*` managed-bucket variables are
+all-or-none, and `EMAIL_PROVIDER_API_KEY`/`ALERT_FROM_EMAIL` are both-or-neither.
+
+`SINTRY_ALLOW_PRIVATE_HOSTS=1` is a dev/preview-only escape hatch: it relaxes
+the SSRF guards (private/loopback hosts, non-TLS connection strings, http
+storage/webhook endpoints) so seeded local databases and buckets keep
+working. Never set it in production.
 
 ## Run locally
 
@@ -80,9 +87,12 @@ per-job scratch containers land.
   recomputation; do a multipart + presign smoke test against the chosen provider).
 - Cloudflare Workers deploy and cron trigger.
 - Email delivery (Resend-style API assumed).
-- Known limits: no queue heartbeat (stale reclaim at 30 min can duplicate a very
-  long dump), test-connection is parse+warnings only (live test deferred to
-  worker), no CORS, no org member invites/roles yet.
+- Known limits: test-connection is parse+warnings only (live test deferred to
+  worker), no CORS. SSRF guards block private/loopback/metadata IP literals
+  and internal names at create and dispatch time, but do not resolve DNS, so
+  a public name resolving to a private address (rebinding) is not caught.
+  Cooldowns (test-connection, storage/webhook test, download) are in-memory
+  per instance; caps and dedupe are enforced in Postgres.
 
 ## Dashboard UI
 
@@ -97,3 +107,32 @@ provider hints and connection-string warnings, database detail (backups,
 verification proof, download, restore, policy), storage targets, alerts,
 webhooks, audit log, workspace settings. Healthy is only ever shown for a
 restore-verified backup, and lime is reserved for verified/primary actions.
+
+## Roles
+
+Enforced server-side on every mutation (UI hides/disables to match):
+
+- **member**: read everything, back up now, own profile.
+- **admin**: + connect/patch databases (incl. credential rotation), backup
+  policy, storage targets, webhooks, invite/revoke/remove members,
+  acknowledge/resolve alerts.
+- **owner**: + restore, download, backup manifest, delete database, rename
+  workspace, invite/revoke/remove admins.
+
+## Decrypt exit path (no Sintry required)
+
+Every backup object `<key>.dump.gz.enc` has a manifest sidecar next to it in
+the same bucket: `<key>.dump.gz.enc.manifest.json` (full manifest incl. the
+wrapped per-backup data key — safe in your bucket; it is useless without the
+master key). Owners can also fetch it from `GET /v1/backups/:id/manifest`.
+With the object, the manifest and your master key:
+
+```bash
+SINTRY_MASTER_KEY=<base64 master key> bun run scripts/decrypt-backup.ts \
+  --manifest backup.dump.gz.enc.manifest.json \
+  --input backup.dump.gz.enc \
+  --output backup.dump
+pg_restore --dbname=postgres://... backup.dump
+```
+
+The tool verifies size + SHA-256 against the manifest before decrypting.

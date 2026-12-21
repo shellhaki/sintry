@@ -149,6 +149,7 @@ class FakeDb implements Db {
   claimJob: Row | null = null;
   completedJobs: string[] = [];
   failWillRetry = false;
+  failJobInsert = false;
 
   async query<R extends Record<string, unknown>>(
     text: string,
@@ -224,9 +225,11 @@ class FakeDb implements Db {
       return this.passedVerificationToday ? [{ id: crypto.randomUUID() }] : [];
     }
     if (sql.includes("INSERT INTO jobs")) {
+      if (this.failJobInsert) throw new Error("enqueue exploded");
       this.jobs.push(p);
       return [{ id: crypto.randomUUID() }];
     }
+    if (sql.includes("SELECT id FROM jobs")) return [];
     if (sql.includes("SELECT database_id, org_id FROM backups")) {
       const row = this.backups.get(String(p[0]));
       return row ? [{ database_id: row.database_id, org_id: row.org_id }] : [];
@@ -259,8 +262,19 @@ class FakeDb implements Db {
     }
     if (sql.includes("FROM alerts")) {
       return this.alerts.filter(
-        (a) => a.database_id === p[0] && a.rule === p[1] && a.status === "open",
+        (a) => a.database_id === p[0] && a.rule === p[1] &&
+          (a.status === "open" || a.status === "acknowledged"),
       );
+    }
+    if (sql.includes("UPDATE alerts") && sql.includes("channels_notified")) {
+      const row = this.alerts.find((a) => a.id === p[0]);
+      if (row) row.channels_notified = JSON.parse(String(p[1]));
+      return [];
+    }
+    if (sql.includes("UPDATE webhooks")) {
+      const row = this.webhooks.find((w) => w.id === p[0]);
+      if (row) { row.last_delivered_at = p[1]; row.last_error = p[2]; }
+      return [];
     }
     if (sql.includes("INSERT INTO alerts")) {
       const id = crypto.randomUUID();
@@ -277,10 +291,11 @@ class FakeDb implements Db {
     }
     if (sql.includes("UPDATE alerts")) {
       const matched = this.alerts.filter(
-        (a) => a.database_id === p[0] && a.rule === p[1] && a.status === "open",
+        (a) => a.database_id === p[0] && a.rule === p[1] &&
+          (a.status === "open" || a.status === "acknowledged"),
       );
       for (const a of matched) a.status = "resolved";
-      return matched.map((a) => ({ id: a.id }));
+      return matched.map((a) => ({ ...a }));
     }
     if (sql.includes("FROM webhooks")) return this.webhooks;
     if (sql.includes("FROM users")) return this.users;
@@ -310,7 +325,7 @@ function testEnv(extra: Record<string, string> = {}): Env {
     DATABASE_URL: "postgres://control.example.com/sintry",
     DATABASE_URL_DIRECT: "postgres://control.example.com/sintry",
     SINTRY_MASTER_KEY: MASTER_KEY,
-    SESSION_SECRET: "test-session-secret-1234",
+    SESSION_SECRET: "test-session-secret-at-least-32-chars",
     SCRATCH_DATABASE_URL: `postgres://scratch:${PASSWORD}@scratch.example.com:5432/scratch`,
     ...extra,
   });
@@ -495,7 +510,7 @@ describe("restore job", () => {
     const backup = await runBackupJob(deps, job("backup", { databaseId: DB_ID }));
     const targetEncrypted = await encryptString(
       MASTER_KEY,
-      `postgres://restore_user:${PASSWORD}@target.example.com:5432/restored`,
+      `postgres://restore_user:${PASSWORD}@target.example.com:5432/restored?sslmode=require`,
     );
     const result = await runRestoreJob(
       deps,
@@ -613,5 +628,103 @@ describe("worker loop plumbing", () => {
     const open = db.alerts.filter((a) => a.status === "open");
     expect(open.length).toBe(1);
     expect(open[0]?.rule).toBe("backup_failed");
+  });
+});
+
+describe("completeness: worker", () => {
+  test("backup writes a manifest sidecar next to the object", async () => {
+    const { deps, storage } = await makeHarness();
+    const result = await runBackupJob(deps, job("backup", { databaseId: DB_ID }));
+    const sidecar = storage.objects.get(`${result.manifest.objectKey}.manifest.json`);
+    expect(sidecar).toBeDefined();
+    const parsed = JSON.parse(new TextDecoder().decode(sidecar)) as {
+      wrappedDataKey: string; objectKey: string;
+    };
+    expect(parsed.wrappedDataKey).toBe(result.manifest.wrappedDataKey);
+    expect(parsed.objectKey).toBe(result.manifest.objectKey);
+  });
+
+  test("post-success verify enqueue failure does not flip the backup to failed", async () => {
+    const { deps, db } = await makeHarness();
+    db.failJobInsert = true;
+    const result = await runBackupJob(deps, job("backup", { databaseId: DB_ID }));
+    expect(result.verifyEnqueued).toBe(false);
+    expect(db.backups.get(result.backupId)?.status).toBe("succeeded");
+  });
+
+  test("verify refuses when scratch matches the customer database", async () => {
+    const env = testEnv({
+      SCRATCH_DATABASE_URL: "postgres://u:p@db.example.com:5432/app?sslmode=require",
+    });
+    const { deps, db, resetCalls } = await makeHarness({}, env);
+    const backup = await runBackupJob(deps, job("backup", { databaseId: DB_ID }));
+    await expect(
+      runVerifyJob(deps, job("verify", { backupId: backup.backupId })),
+    ).rejects.toThrow(/scratch/i);
+    expect(resetCalls).toHaveLength(0);
+    expect(db.verifications[0]?.status).toBe("failed");
+  });
+
+  test("alert channels reflect actual delivery; webhook rows updated; events filter honored", async () => {
+    const { deps, db } = await makeHarness();
+    const secret = "whsec-test-secret";
+    const hookId = crypto.randomUUID();
+    db.webhooks = [
+      {
+        id: hookId,
+        url: "https://hooks.example.com/sintry",
+        secret_encrypted: await encryptString(MASTER_KEY, secret),
+        events: ["alert.resolved"],
+      },
+    ];
+    let calls = 0;
+    const fetchFn = async () => {
+      calls++;
+      return { ok: false, status: 500 };
+    };
+    const summary = await dispatchAlert(
+      db, deps.env,
+      { databaseId: DB_ID, orgId: ORG_ID, rule: "backup_failed", message: "x" },
+      fetchFn,
+    );
+    // Filtered out for alert.opened: never called, channel not claimed.
+    expect(calls).toBe(0);
+    expect(summary.webhookDeliveries).toBe(0);
+    expect(db.alerts[0]?.channels_notified).toEqual([]);
+  });
+
+  test("webhook delivery retries and records last_error", async () => {
+    const { deps, db } = await makeHarness();
+    const secret = "whsec-test-secret";
+    const hookId = crypto.randomUUID();
+    db.webhooks = [
+      {
+        id: hookId,
+        url: "https://hooks.example.com/sintry",
+        secret_encrypted: await encryptString(MASTER_KEY, secret),
+        events: [],
+      },
+    ];
+    let calls = 0;
+    const headersSeen: Record<string, string>[] = [];
+    const fetchFn = async (
+      _url: string,
+      init: { method: string; headers: Record<string, string>; body: string },
+    ) => {
+      calls++;
+      headersSeen.push(init.headers);
+      return { ok: false, status: 503 };
+    };
+    const summary = await dispatchAlert(
+      db, deps.env,
+      { databaseId: DB_ID, orgId: ORG_ID, rule: "backup_failed", message: "x" },
+      fetchFn,
+    );
+    expect(calls).toBe(3);
+    expect(summary.webhookDeliveries).toBe(0);
+    expect(db.alerts[0]?.channels_notified).toEqual([]);
+    expect(String(db.webhooks[0]?.last_error)).toContain("503");
+    expect(headersSeen[0]?.["x-sintry-event-id"]).toBeTruthy();
+    expect(headersSeen[0]?.["x-sintry-timestamp"]).toBeTruthy();
   });
 });

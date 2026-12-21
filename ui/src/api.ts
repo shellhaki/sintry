@@ -2,13 +2,19 @@ import type { HealthState } from "./format.ts";
 
 export interface User { id: string; email: string; name: string | null; role: string }
 export interface Org { id: string; name: string; plan: string }
-export interface Me { user: User; org: Org }
+export interface Me { user: User; org: Org; inviteNotice?: string }
+export type Role = "owner" | "admin" | "member";
+export function roleAtLeast(me: Me, min: Role): boolean {
+  const rank: Record<string, number> = { member: 1, admin: 2, owner: 3 };
+  return (rank[me.user.role] ?? 0) >= (rank[min] ?? 99);
+}
 export type Provider = "neon" | "supabase" | "generic";
 export interface Database {
   id: string; name: string; provider: Provider; postgresVersion: string | null;
   intervalMinutes: number; status: string; storageTargetId: string | null;
   health: HealthState; lastBackupAt: string | null; lastSuccessfulBackupAt: string | null;
   lastVerifiedBackupAt: string | null; lastDumpDurationMs: number | null; sizeBytes: number | null;
+  lastError: string | null;
 }
 export interface Retention { keepAllHours: number; dailyDays: number; weeklyWeeks: number; monthlyMonths: number }
 export interface Policy {
@@ -23,7 +29,7 @@ export interface Manifest {
 export interface Backup {
   id: string; databaseId: string; status: string; startedAt: string | null;
   finishedAt: string | null; sizeBytes: number | null; sha256: string | null;
-  objectKey: string | null; manifest: Manifest | null; error: string | null;
+  manifest: Manifest | null; error: string | null;
   databaseName?: string | null;
 }
 export interface VerificationCheck { passed?: boolean; [key: string]: unknown }
@@ -40,7 +46,10 @@ export interface Alert {
   id: string; databaseId: string; databaseName: string; rule: string; status: string;
   message: string | null; openedAt: string; resolvedAt: string | null; channelsNotified: unknown;
 }
-export interface Webhook { id: string; url: string; createdAt: string }
+export interface Webhook {
+  id: string; url: string; createdAt: string; events: string[];
+  enabled: boolean; lastDeliveredAt: string | null; lastError: string | null;
+}
 export interface TeamMember {
   id: string; email: string; name: string | null; role: string;
   lastLoginAt: string | null; createdAt: string | null; isYou: boolean;
@@ -118,31 +127,42 @@ export const api = {
     post<TestConnectionResult>("/v1/databases/test-connection", { connectionString }),
   createDatabase: (data: { name: string; connectionString: string; storageTargetId?: string; intervalMinutes?: number }) =>
     post<Database & { warnings: string[]; firstBackupJobId: string }>("/v1/databases", data),
-  patchDatabase: (id: string, data: { name?: string; intervalMinutes?: number; storageTargetId?: string; status?: "watching" | "paused" }) =>
-    request<Database>(`/v1/databases/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(data) }),
+  patchDatabase: (id: string, data: { name?: string; intervalMinutes?: number; storageTargetId?: string; status?: "watching" | "paused"; connectionString?: string }) =>
+    request<Database & { warnings?: string[] }>(`/v1/databases/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(data) }),
   deleteDatabase: (id: string) =>
     request<{ id: string; deleted: boolean; status?: string; message?: string }>(
       `/v1/databases/${encodeURIComponent(id)}`, { method: "DELETE" }),
   backupNow: (id: string) => post<{ jobId: string; status: string }>(`/v1/databases/${encodeURIComponent(id)}/backup-now`),
-  backups: (id: string) => request<{ backups: Backup[] }>(`/v1/databases/${encodeURIComponent(id)}/backups`),
+  backups: (id: string, cursor?: string) =>
+    request<{ backups: Backup[]; nextCursor: string | null }>(
+      `/v1/databases/${encodeURIComponent(id)}/backups${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`),
   policy: (id: string) => request<Policy>(`/v1/databases/${encodeURIComponent(id)}/policy`),
   putPolicy: (id: string, data: { intervalFloorMinutes?: number; retention?: Partial<Retention>; verificationMode?: "every" | "sampled" }) =>
     request<Policy>(`/v1/databases/${encodeURIComponent(id)}/policy`, { method: "PUT", body: JSON.stringify(data) }),
   storageTargets: () => request<{ storageTargets: StorageTarget[] }>("/v1/storage-targets"),
   createStorageTarget: (data: Record<string, string>) => post<StorageTarget>("/v1/storage-targets", data),
   testStorageTarget: (id: string) => post<{ ok: boolean; message: string }>(`/v1/storage-targets/${encodeURIComponent(id)}/test`),
+  patchStorageTarget: (id: string, data: Record<string, string>) =>
+    request<StorageTarget>(`/v1/storage-targets/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(data) }),
+  deleteStorageTarget: (id: string) =>
+    request<{ id: string; deleted: boolean }>(`/v1/storage-targets/${encodeURIComponent(id)}`, { method: "DELETE" }),
   verifications: (backupId: string) =>
     request<{ verifications: Verification[] }>(`/v1/backups/${encodeURIComponent(backupId)}/verifications`),
   download: (backupId: string) =>
     post<{ url: string; expiresInSeconds: number }>(`/v1/backups/${encodeURIComponent(backupId)}/download`),
   restore: (backupId: string, data: { targetConnectionString: string; confirmDatabaseName?: string }) =>
     post<{ jobId: string; status: string; warnings: string[] }>(`/v1/backups/${encodeURIComponent(backupId)}/restore`, data),
-  alerts: () => request<{ alerts: Alert[] }>("/v1/alerts"),
+  alerts: () => request<{ alerts: Alert[]; nextCursor: string | null }>("/v1/alerts"),
+  ackAlert: (id: string) => post<Alert>(`/v1/alerts/${encodeURIComponent(id)}/ack`),
+  resolveAlert: (id: string) => post<Alert>(`/v1/alerts/${encodeURIComponent(id)}/resolve`),
   webhooks: () => request<{ webhooks: Webhook[] }>("/v1/webhooks"),
   createWebhook: (url: string) => post<{ id: string; url: string; secret: string }>("/v1/webhooks", { url }),
+  testWebhook: (id: string) => post<{ ok: boolean; status: number }>(`/v1/webhooks/${encodeURIComponent(id)}/test`),
   deleteWebhook: (id: string) =>
     request<{ id: string; deleted: boolean }>(`/v1/webhooks/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  auditEvents: (limit = 100) => request<{ auditEvents: AuditEvent[] }>(`/v1/audit-events?limit=${limit}`),
+  auditEvents: (limit = 100, cursor?: string) =>
+    request<{ auditEvents: AuditEvent[]; nextCursor: string | null }>(
+      `/v1/audit-events?limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`),
   patchMe: (name: string) => request<Me>("/v1/me", { method: "PATCH", body: JSON.stringify({ name }) }),
   team: () => request<{ members: TeamMember[]; invites: TeamInvite[] }>("/v1/team"),
   inviteMember: (email: string, role: "admin" | "member") =>

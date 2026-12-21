@@ -1,4 +1,4 @@
-import { api, ApiError, type Backup, type Database, type Policy, type Verification } from "./api.ts";
+import { api, ApiError, roleAtLeast, type Backup, type Database, type Policy, type Verification } from "./api.ts";
 import type { Ctx } from "./screens.ts";
 import { busyButton, emptyState, errorState, field, h, healthBadge, mark, openDialog, openSheet, spinner, textInput, toast } from "./dom.ts";
 import { absoluteTime, formatBytes, formatDuration, formatInterval, relativeTime, shortId, titleCaseRule } from "./format.ts";
@@ -112,20 +112,30 @@ async function toggleVerifications(row: HTMLElement, backup: Backup): Promise<vo
   }
 }
 
-function backupsTab(db: Database, backups: Backup[]): HTMLElement {
+function backupsTab(
+  db: Database,
+  backups: Backup[],
+  ctx: Ctx,
+  nextCursor: string | null,
+): HTMLElement {
   if (backups.length === 0) {
     return emptyState("No backups yet",
       db.health === "paused"
         ? "Watching is paused, so no new backups are being taken."
         : "The first backup is queued. It appears here with its verification proof as soon as the worker finishes.");
   }
-  const rows = backups.map((backup) => {
+  const rowFor = (backup: Backup) => {
     const verifyBtn = h("button", { class: "btn btn-ghost btn-small", type: "button",
       "aria-label": `Verification proof for backup ${shortId(backup.id)}` }, "Proof");
+    const ownerOnly = roleAtLeast(ctx.me, "owner");
     const downloadBtn = h("button", { class: "btn btn-ghost btn-small", type: "button",
-      ...(backup.status !== "succeeded" ? { disabled: true } : {}) }, "Download") as HTMLButtonElement;
+      ...(backup.status !== "succeeded" || !ownerOnly
+        ? { disabled: true, title: ownerOnly ? "" : "Only the workspace owner can download backups." }
+        : {}) }, "Download") as HTMLButtonElement;
     const restoreBtn = h("button", { class: "btn btn-ghost btn-small", type: "button",
-      ...(backup.status !== "succeeded" ? { disabled: true } : {}) }, "Restore");
+      ...(backup.status !== "succeeded" || !ownerOnly
+        ? { disabled: true, title: ownerOnly ? "" : "Only the workspace owner can restore backups." }
+        : {}) }, "Restore") as HTMLButtonElement;
     const manifest = backup.manifest;
     const fingerprint = manifest?.schemaFingerprint;
     const tr = h("tr", {},
@@ -155,8 +165,9 @@ function backupsTab(db: Database, backups: Backup[]): HTMLElement {
     });
     restoreBtn.addEventListener("click", () => restoreDialog(backup, db, restoreBtn));
     return tr;
-  });
-  return h("div", { class: "ledger" },
+  };
+  const tbody = h("tbody", {}, ...backups.map(rowFor));
+  const wrap = h("div", { class: "ledger" },
     h("table", {},
       h("caption", { class: "sr-only" }, `Backups for ${db.name} with verification proof, download and restore`),
       h("thead", {}, h("tr", {},
@@ -165,11 +176,29 @@ function backupsTab(db: Database, backups: Backup[]): HTMLElement {
         h("th", { scope: "col", class: "num" }, "Duration"),
         h("th", { scope: "col", class: "num" }, "Actions"),
       )),
-      h("tbody", {}, ...rows),
+      tbody,
     ));
+  if (nextCursor) {
+    let cursor: string | null = nextCursor;
+    const moreBtn = h("button", { class: "btn btn-ghost btn-small", type: "button" },
+      "Load older backups") as HTMLButtonElement;
+    moreBtn.addEventListener("click", async () => {
+      if (!cursor) return;
+      busyButton(moreBtn, true, "Loading…");
+      try {
+        const page = await api.backups(db.id, cursor);
+        tbody.append(...page.backups.map(rowFor));
+        cursor = page.nextCursor;
+        if (!cursor) moreBtn.remove();
+        else busyButton(moreBtn, false);
+      } catch (error) { toast(errText(error), "error"); busyButton(moreBtn, false); }
+    });
+    wrap.append(h("div", { style: "padding:14px" }, moreBtn));
+  }
+  return wrap;
 }
 
-function policyTab(db: Database, policy: Policy, rerender: () => void): HTMLElement {
+function policyTab(db: Database, policy: Policy, rerender: () => void, ctx: Ctx): HTMLElement {
   const number = (id: string, value: number, min: number, max: number) =>
     textInput({ id, type: "number", value: String(value), min: String(min), max: String(max), required: true });
   const interval = h("select", { id: "p-interval", class: "input" },
@@ -231,7 +260,10 @@ function policyTab(db: Database, policy: Policy, rerender: () => void): HTMLElem
     }
   });
   let closeSheet: () => void = () => undefined;
-  const editBtn = h("button", { class: "btn btn-primary", type: "button" }, "Edit policy");
+  const editBtn = h("button", { class: "btn btn-primary", type: "button",
+    ...(roleAtLeast(ctx.me, "admin")
+      ? {} : { disabled: true, title: "Only workspace owners and admins can change the policy." }),
+  }, "Edit policy") as HTMLButtonElement;
   editBtn.addEventListener("click", () => {
     closeSheet = openSheet({ title: `Policy — ${db.name}`,
       subtitle: "The newest verified backup is never pruned.",
@@ -259,11 +291,18 @@ function policyTab(db: Database, policy: Policy, rerender: () => void): HTMLElem
 function settingsTab(db: Database, ctx: Ctx): HTMLElement {
   const name = textInput({ id: "s-name", value: db.name, required: true, maxlength: 120 });
   const saveName = h("button", { class: "btn btn-ghost", type: "submit" }, "Rename") as HTMLButtonElement;
-  const pauseBtn = h("button", { class: "btn btn-ghost", type: "button" },
+  const canManage = roleAtLeast(ctx.me, "admin");
+  const isOwner = roleAtLeast(ctx.me, "owner");
+  const pauseBtn = h("button", { class: "btn btn-ghost", type: "button",
+    ...(canManage ? {} : { disabled: true, title: "Only workspace owners and admins can pause watching." }) },
     db.status === "paused" ? "Resume watching" : "Pause watching") as HTMLButtonElement;
-  const deleteBtn = h("button", { class: "btn btn-danger", type: "button" }, "Stop watching and delete") as HTMLButtonElement;
+  const deleteBtn = h("button", { class: "btn btn-danger", type: "button",
+    ...(isOwner ? {} : { disabled: true, title: "Only the workspace owner can delete a database." }) },
+    "Stop watching and delete") as HTMLButtonElement;
 
-  const renameBtn = h("button", { class: "btn btn-ghost btn-small", type: "button" }, "Rename");
+  const renameBtn = h("button", { class: "btn btn-ghost btn-small", type: "button",
+    ...(canManage ? {} : { disabled: true, title: "Only workspace owners and admins can rename." }) },
+    "Rename") as HTMLButtonElement;
   renameBtn.addEventListener("click", () => {
     const form = h("form", { novalidate: true },
       field("Database name", name),
@@ -326,6 +365,9 @@ function settingsTab(db: Database, ctx: Ctx): HTMLElement {
         h("dt", {}, "Postgres"), h("dd", { class: "mono" }, db.postgresVersion ?? "detected on first backup"),
         h("dt", {}, "Database ID"), h("dd", { class: "mono" }, db.id),
         h("dt", {}, "Status"), h("dd", {}, db.status),
+        ...(db.lastError
+          ? [h("dt", {}, "Last error"), h("dd", { style: "color:var(--red)" }, db.lastError)]
+          : []),
       )),
     h("div", { class: "panel" },
       h("h3", { class: "section-title", style: "margin-bottom:12px" }, "Watching"),
@@ -340,7 +382,7 @@ function settingsTab(db: Database, ctx: Ctx): HTMLElement {
 
 export function databaseScreen(ctx: Ctx, id: string, initialTab?: "settings"): HTMLElement {
   const root = h("div", {}, spinner("Loading database…"));
-  const render = ([db, backupsResult, policy]: [Database, { backups: Backup[] }, Policy]) => {
+  const render = ([db, backupsResult, policy]: [Database, { backups: Backup[]; nextCursor: string | null }, Policy]) => {
       const backupBtn = h("button", { class: "btn btn-primary", type: "button" }, "Back up now") as HTMLButtonElement;
       backupBtn.addEventListener("click", async () => {
         busyButton(backupBtn, true, "Queueing…");
@@ -359,8 +401,9 @@ export function databaseScreen(ctx: Ctx, id: string, initialTab?: "settings"): H
           button.setAttribute("aria-selected", button.textContent === name ? "true" : "false");
         }
         tabBody.replaceChildren(
-          name === "Backups" || name === "Verification" ? backupsTab(db, backupsResult.backups)
-          : name === "Policy" ? policyTab(db, policy, ctx.rerender)
+          name === "Backups" || name === "Verification"
+            ? backupsTab(db, backupsResult.backups, ctx, backupsResult.nextCursor)
+          : name === "Policy" ? policyTab(db, policy, ctx.rerender, ctx)
           : settingsTab(db, ctx));
       };
       for (const name of tabNames) {

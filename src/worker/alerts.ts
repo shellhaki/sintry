@@ -1,7 +1,6 @@
-import { createHmac } from "node:crypto";
 import type { Db } from "../contracts.ts";
-import { decryptString } from "../crypto/index.ts";
 import type { Env } from "../env.ts";
+import { deliverWebhook, webhookWantsEvent } from "../webhooks.ts";
 import { errorMessage, sanitizeMessage, type FetchFn } from "./shared.ts";
 
 /**
@@ -11,9 +10,11 @@ import { errorMessage, sanitizeMessage, type FetchFn } from "./shared.ts";
  *   backup_failed | backup_overdue | size_anomaly |
  *   verification_failed | connection_broken
  *
- * dispatchAlert and resolveAlert never throw into the job path: a broken
- * webhook or email provider must not fail a backup. Failures are collected
- * in the returned summary instead.
+ * Delivery honesty: channels_notified is written AFTER delivery attempts
+ * and only lists channels that actually succeeded. Webhook rows record
+ * last_delivered_at / last_error. Webhooks honor their events filter
+ * (empty = all). Webhook and email delivery retry up to 3 attempts with
+ * timeouts. dispatchAlert and resolveAlert never throw into the job path.
  */
 
 export type AlertRule =
@@ -32,7 +33,7 @@ export interface AlertInput {
 
 export interface AlertDispatchSummary {
   alertId: string | null;
-  /** False when an identical open alert already existed (deduped, not re-sent). */
+  /** False when an identical unresolved alert already existed (deduped). */
   created: boolean;
   webhookDeliveries: number;
   emailSent: boolean;
@@ -41,12 +42,18 @@ export interface AlertDispatchSummary {
 
 interface AlertRow extends Record<string, unknown> {
   id: string;
+  org_id?: string;
+  database_id?: string;
+  rule?: string;
 }
 
 interface WebhookRow extends Record<string, unknown> {
   id: string;
   url: string;
   secret_encrypted: string | null;
+  events?: unknown;
+  enabled?: boolean;
+  last_delivered_at?: string | Date | null;
 }
 
 interface UserEmailRow extends Record<string, unknown> {
@@ -55,9 +62,81 @@ interface UserEmailRow extends Record<string, unknown> {
 
 const RESEND_EMAILS_URL = "https://api.resend.com/emails";
 
-export async function dispatchAlert(
+function parseEvents(raw: unknown): string[] {
+  const value = typeof raw === "string" ? safeJson(raw) : raw;
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+}
+
+function safeJson(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+async function recordWebhookResult(
+  db: Db,
+  webhook: WebhookRow,
+  ok: boolean,
+  error: string | null,
+): Promise<void> {
+  await db
+    .query(
+      `UPDATE webhooks SET last_delivered_at = $2, last_error = $3 WHERE id = $1`,
+      [
+        webhook.id,
+        ok ? new Date().toISOString() : (webhook.last_delivered_at ?? null),
+        ok ? null : error,
+      ],
+    )
+    .catch(() => {});
+}
+
+async function sendToWebhooks(
   db: Db,
   env: Env,
+  orgId: string,
+  event: string,
+  payload: Record<string, unknown>,
+  fetchFn: FetchFn | undefined,
+  summary: AlertDispatchSummary,
+): Promise<number> {
+  const webhooks = await db.query<WebhookRow>(
+    `SELECT id, url, secret_encrypted, events, enabled, last_delivered_at
+       FROM webhooks WHERE org_id = $1 AND enabled = true`,
+    [orgId],
+  );
+  let deliveries = 0;
+  for (const webhook of webhooks) {
+    const events = parseEvents(webhook.events);
+    if (!webhookWantsEvent({ ...webhook, events }, event)) continue;
+    const result = await deliverWebhook(
+      env.SINTRY_MASTER_KEY,
+      { id: webhook.id, url: webhook.url, secret_encrypted: webhook.secret_encrypted, events },
+      event,
+      payload,
+      {
+        fetchFn,
+        allowPrivateHosts: env.SINTRY_ALLOW_PRIVATE_HOSTS,
+        retries: 3,
+        // Tests inject fetchFn and should not wait out real backoff.
+        sleepMs: fetchFn ? async () => {} : undefined,
+      },
+    );
+    await recordWebhookResult(db, webhook, result.ok, result.error);
+    if (result.ok) {
+      deliveries++;
+    } else {
+      summary.errors.push(`webhook ${webhook.id} failed: ${result.error ?? "unknown"}`);
+    }
+  }
+  return deliveries;
+}
+
+export async function dispatchAlert(
+  db: Db,
+  env: Env | undefined,
   alert: AlertInput,
   fetchFn?: FetchFn,
 ): Promise<AlertDispatchSummary> {
@@ -71,11 +150,12 @@ export async function dispatchAlert(
   const doFetch: FetchFn = fetchFn ?? ((url, init) => fetch(url, init));
 
   try {
-    // Dedupe: one open alert per (database, rule). Re-notifying on every
-    // retry would spam; the alert resolves when the condition clears.
+    // Dedupe: one unresolved (open or acknowledged) alert per (database,
+    // rule). Re-notifying on every retry would spam.
     const existing = await db.query<AlertRow>(
       `SELECT id FROM alerts
-        WHERE database_id = $1 AND rule = $2 AND status = 'open'
+        WHERE database_id = $1 AND rule = $2
+          AND status IN ('open', 'acknowledged')
         ORDER BY opened_at DESC LIMIT 1`,
       [alert.databaseId, alert.rule],
     );
@@ -83,15 +163,6 @@ export async function dispatchAlert(
       summary.alertId = existing[0].id;
       return summary;
     }
-
-    const webhooks = await db.query<WebhookRow>(
-      `SELECT id, url, secret_encrypted FROM webhooks WHERE org_id = $1 AND enabled = true`,
-      [alert.orgId],
-    );
-    const emailConfigured = Boolean(env.EMAIL_PROVIDER_API_KEY && env.ALERT_FROM_EMAIL);
-    const channels: string[] = [];
-    if (webhooks.length > 0) channels.push("webhook");
-    if (emailConfigured) channels.push("email");
 
     const openedAt = new Date();
     const inserted = await db.query<AlertRow>(
@@ -105,84 +176,84 @@ export async function dispatchAlert(
         alert.rule,
         alert.message,
         openedAt.toISOString(),
-        JSON.stringify(channels),
+        JSON.stringify([]),
       ],
     );
     summary.alertId = inserted[0]?.id ?? null;
     summary.created = true;
 
-    const body = JSON.stringify({
-      type: "alert.opened",
-      alert: {
-        id: summary.alertId,
-        databaseId: alert.databaseId,
-        orgId: alert.orgId,
-        rule: alert.rule,
-        message: alert.message,
-        openedAt: openedAt.toISOString(),
-      },
-    });
-
-    for (const webhook of webhooks) {
-      try {
-        if (!webhook.secret_encrypted) {
-          // Webhooks are always signed (security.md); without a secret we
-          // refuse to send an unsigned payload a receiver cannot verify.
-          summary.errors.push(`webhook ${webhook.id} has no signing secret; skipped`);
-          continue;
-        }
-        const secret = await decryptString(env.SINTRY_MASTER_KEY, webhook.secret_encrypted);
-        // HMAC-SHA256 hex over the raw JSON body; receivers verify before parsing.
-        const signature = createHmac("sha256", secret).update(body).digest("hex");
-        const res = await doFetch(webhook.url, {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            "x-sintry-signature": signature,
-            "x-sintry-event": "alert.opened",
+    const channels: string[] = [];
+    if (env) {
+      summary.webhookDeliveries = await sendToWebhooks(
+        db,
+        env,
+        alert.orgId,
+        "alert.opened",
+        {
+          alert: {
+            id: summary.alertId,
+            databaseId: alert.databaseId,
+            orgId: alert.orgId,
+            rule: alert.rule,
+            message: alert.message,
+            openedAt: openedAt.toISOString(),
           },
-          body,
-        });
-        if (res.ok) {
-          summary.webhookDeliveries += 1;
-        } else {
-          summary.errors.push(`webhook ${webhook.id} responded ${res.status}`);
+        },
+        fetchFn,
+        summary,
+      );
+      if (summary.webhookDeliveries > 0) channels.push("webhook");
+
+      if (env.EMAIL_PROVIDER_API_KEY && env.ALERT_FROM_EMAIL) {
+        try {
+          const users = await db.query<UserEmailRow>(
+            `SELECT email FROM users WHERE org_id = $1`,
+            [alert.orgId],
+          );
+          const recipients = users.map((u) => u.email).filter((e) => e.includes("@"));
+          if (recipients.length > 0) {
+            for (let attempt = 1; attempt <= 3 && !summary.emailSent; attempt++) {
+              try {
+                const res = await doFetch(RESEND_EMAILS_URL, {
+                  method: "POST",
+                  headers: {
+                    "content-type": "application/json",
+                    authorization: `Bearer ${env.EMAIL_PROVIDER_API_KEY}`,
+                  },
+                  body: JSON.stringify({
+                    from: env.ALERT_FROM_EMAIL,
+                    to: recipients,
+                    subject: `Sintry alert: ${alert.rule.replaceAll("_", " ")}`,
+                    text: `${alert.message}\n\nDatabase: ${alert.databaseId}\nRule: ${alert.rule}\nOpened: ${openedAt.toISOString()}\n`,
+                  }),
+                  signal: AbortSignal.timeout(10_000),
+                });
+                if (res.ok) {
+                  summary.emailSent = true;
+                } else if (attempt === 3) {
+                  summary.errors.push(`email provider responded ${res.status}`);
+                }
+              } catch (err) {
+                if (attempt === 3) {
+                  summary.errors.push(`email failed: ${sanitizeMessage(errorMessage(err))}`);
+                }
+              }
+            }
+            if (summary.emailSent) channels.push("email");
+          }
+        } catch (err) {
+          summary.errors.push(`email failed: ${sanitizeMessage(errorMessage(err))}`);
         }
-      } catch (err) {
-        summary.errors.push(`webhook ${webhook.id} failed: ${sanitizeMessage(errorMessage(err))}`);
       }
     }
 
-    if (emailConfigured) {
-      try {
-        const users = await db.query<UserEmailRow>(
-          `SELECT email FROM users WHERE org_id = $1`,
-          [alert.orgId],
-        );
-        const recipients = users.map((u) => u.email).filter((e) => e.includes("@"));
-        if (recipients.length > 0) {
-          const res = await doFetch(RESEND_EMAILS_URL, {
-            method: "POST",
-            headers: {
-              "content-type": "application/json",
-              authorization: `Bearer ${env.EMAIL_PROVIDER_API_KEY}`,
-            },
-            body: JSON.stringify({
-              from: env.ALERT_FROM_EMAIL,
-              to: recipients,
-              subject: `Sintry alert: ${alert.rule.replaceAll("_", " ")}`,
-              text: `${alert.message}\n\nDatabase: ${alert.databaseId}\nRule: ${alert.rule}\nOpened: ${openedAt.toISOString()}\n`,
-            }),
-          });
-          if (res.ok) {
-            summary.emailSent = true;
-          } else {
-            summary.errors.push(`email provider responded ${res.status}`);
-          }
-        }
-      } catch (err) {
-        summary.errors.push(`email failed: ${sanitizeMessage(errorMessage(err))}`);
-      }
+    if (summary.alertId) {
+      await db
+        .query(`UPDATE alerts SET channels_notified = $2::jsonb WHERE id = $1`, [
+          summary.alertId,
+          JSON.stringify(channels),
+        ])
+        .catch(() => {});
     }
   } catch (err) {
     summary.errors.push(sanitizeMessage(errorMessage(err)));
@@ -190,20 +261,55 @@ export async function dispatchAlert(
   return summary;
 }
 
-/** Resolves any open alert for (database, rule). Returns how many were resolved. Never throws. */
+/**
+ * Resolves any unresolved alert for (database, rule) and, when env is
+ * supplied, sends alert.resolved webhooks. Returns how many were
+ * resolved. Never throws.
+ */
 export async function resolveAlert(
   db: Db,
   databaseId: string,
   rule: AlertRule | string,
+  env?: Env,
+  fetchFn?: FetchFn,
 ): Promise<number> {
   try {
     const rows = await db.query<AlertRow>(
       `UPDATE alerts
           SET status = 'resolved', resolved_at = now()
-        WHERE database_id = $1 AND rule = $2 AND status = 'open'
-        RETURNING id`,
+        WHERE database_id = $1 AND rule = $2
+          AND status IN ('open', 'acknowledged')
+        RETURNING id, org_id, database_id, rule`,
       [databaseId, rule],
     );
+    if (env && rows.length > 0) {
+      const summary: AlertDispatchSummary = {
+        alertId: rows[0]?.id ?? null,
+        created: false,
+        webhookDeliveries: 0,
+        emailSent: false,
+        errors: [],
+      };
+      for (const row of rows) {
+        if (!row.org_id) continue;
+        await sendToWebhooks(
+          db,
+          env,
+          row.org_id,
+          "alert.resolved",
+          {
+            alert: {
+              id: row.id,
+              databaseId: row.database_id ?? databaseId,
+              rule: row.rule ?? rule,
+              status: "resolved",
+            },
+          },
+          fetchFn,
+          summary,
+        ).catch(() => 0);
+      }
+    }
     return rows.length;
   } catch {
     return 0;

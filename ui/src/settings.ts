@@ -1,4 +1,4 @@
-import { api, ApiError, type StorageTarget, type TeamInvite, type TeamMember } from "./api.ts";
+import { api, ApiError, roleAtLeast, type StorageTarget, type TeamInvite, type TeamMember } from "./api.ts";
 import type { Ctx } from "./screens.ts";
 import { busyButton, emptyState, errorState, field, h, healthBadge, icon, mark, openDialog, openSheet, spinner, textInput, toast } from "./dom.ts";
 import { absoluteTime, relativeTime, shortId, titleCaseRule } from "./format.ts";
@@ -70,9 +70,13 @@ function addByoDialog(ctx: Ctx, invoker: HTMLElement): void {
 export function storageScreen(ctx: Ctx): HTMLElement {
   const root = h("div", {}, spinner("Loading storage targets…"));
   const render = (storageTargets: StorageTarget[]) => {
-      const addBtn = h("button", { class: "btn btn-primary", type: "button" }, "Add your bucket");
+      const canManage = roleAtLeast(ctx.me, "admin");
+      const addBtn = h("button", { class: "btn btn-primary", type: "button",
+        ...(canManage ? {} : { disabled: true, title: "Only workspace owners and admins can manage storage." }) },
+        "Add your bucket") as HTMLButtonElement;
       addBtn.addEventListener("click", () => addByoDialog(ctx, addBtn));
-      const managedBtn = h("button", { class: "btn btn-ghost", type: "button" }, "Use Sintry-managed") as HTMLButtonElement;
+      const managedBtn = h("button", { class: "btn btn-ghost", type: "button",
+        ...(canManage ? {} : { disabled: true }) }, "Use Sintry-managed") as HTMLButtonElement;
       managedBtn.addEventListener("click", async () => {
         busyButton(managedBtn, true, "Checking…");
         try { await api.createStorageTarget({ kind: "managed" }); toast("Sintry-managed storage is ready."); ctx.rerender(); }
@@ -80,7 +84,20 @@ export function storageScreen(ctx: Ctx): HTMLElement {
       });
 
       const cards = storageTargets.map((target: StorageTarget) => {
-        const testBtn = h("button", { class: "btn btn-ghost btn-small", type: "button" }, "Write test") as HTMLButtonElement;
+        const testBtn = h("button", { class: "btn btn-ghost btn-small", type: "button",
+          ...(canManage ? {} : { disabled: true }) }, "Write test") as HTMLButtonElement;
+        const deleteBtn = target.kind === "byo"
+          ? h("button", { class: "btn btn-danger btn-small", type: "button",
+              ...(canManage ? {} : { disabled: true }) }, "Delete") as HTMLButtonElement
+          : null;
+        deleteBtn?.addEventListener("click", async () => {
+          busyButton(deleteBtn, true, "Deleting…");
+          try {
+            await api.deleteStorageTarget(target.id);
+            toast("Storage target deleted.");
+            ctx.rerender();
+          } catch (error) { toast(errText(error), "error"); busyButton(deleteBtn, false); }
+        });
         const result = h("span", { class: "muted", role: "status" });
         testBtn.addEventListener("click", async () => {
           busyButton(testBtn, true, "Writing…");
@@ -112,7 +129,8 @@ export function storageScreen(ctx: Ctx): HTMLElement {
             h("dt", {}, "Region"), h("dd", { class: "mono" }, target.region ?? "—"),
             h("dt", {}, "Target ID"), h("dd", { class: "mono" }, shortId(target.id)),
           ),
-          h("div", { style: "display:flex;gap:12px;align-items:center;flex-wrap:wrap" }, testBtn, result),
+          h("div", { style: "display:flex;gap:12px;align-items:center;flex-wrap:wrap" },
+            testBtn, deleteBtn, result),
         );
       });
 
@@ -139,17 +157,37 @@ export function storageScreen(ctx: Ctx): HTMLElement {
 export function alertsScreen(ctx: Ctx): HTMLElement {
   const root = h("div", {}, spinner("Loading alerts…"));
   const render = (alerts: Awaited<ReturnType<typeof api.alerts>>["alerts"]) => {
-      const open = alerts.filter((a) => a.status === "open");
-      const resolved = alerts.filter((a) => a.status !== "open");
-      const row = (alert: typeof alerts[number]) => h("div", { class: "attention-row" },
+      const canManage = roleAtLeast(ctx.me, "admin");
+      const open = alerts.filter((a) => a.status === "open" || a.status === "acknowledged");
+      const resolved = alerts.filter((a) => a.status === "resolved");
+      const row = (alert: typeof alerts[number]) => {
+        const ackBtn = alert.status === "open" && canManage
+          ? h("button", { class: "btn btn-ghost btn-small", type: "button" }, "Acknowledge") as HTMLButtonElement
+          : null;
+        ackBtn?.addEventListener("click", async () => {
+          busyButton(ackBtn, true, "Saving…");
+          try { await api.ackAlert(alert.id); toast("Alert acknowledged."); ctx.rerender(); }
+          catch (error) { toast(errText(error), "error"); busyButton(ackBtn, false); }
+        });
+        const resolveBtn = alert.status !== "resolved" && canManage
+          ? h("button", { class: "btn btn-ghost btn-small", type: "button" }, "Resolve") as HTMLButtonElement
+          : null;
+        resolveBtn?.addEventListener("click", async () => {
+          busyButton(resolveBtn, true, "Saving…");
+          try { await api.resolveAlert(alert.id); toast("Alert resolved."); ctx.rerender(); }
+          catch (error) { toast(errText(error), "error"); busyButton(resolveBtn, false); }
+        });
+        return h("div", { class: "attention-row" },
         mark(32, alert.status === "open" ? "failing" : "healthy"),
         h("div", { class: "grow" },
           h("a", { class: "row-link", href: `#/databases/${alert.databaseId}` }, alert.databaseName),
           h("div", { class: "db-meta" }, alert.message ?? titleCaseRule(alert.rule))),
-        h("span", { class: `pill ${alert.status === "open" ? "pill-bad" : "pill-ok"}` }, alert.status),
+        h("span", { class: `pill ${alert.status === "resolved" ? "pill-ok" : "pill-bad"}` }, alert.status),
         h("span", { class: "mono muted", title: absoluteTime(alert.openedAt) },
-          alert.status === "open" ? `opened ${relativeTime(alert.openedAt)}` : `resolved ${relativeTime(alert.resolvedAt)}`),
-      );
+          alert.status === "resolved" ? `resolved ${relativeTime(alert.resolvedAt)}` : `opened ${relativeTime(alert.openedAt)}`),
+        ackBtn, resolveBtn,
+        );
+      };
       root.replaceChildren(
         h("div", { class: "page-head" },
           h("div", {},
@@ -229,13 +267,34 @@ const AUDIT_LABELS: Record<string, string> = {
   "team.invite_revoked": "Invite revoked",
   "team.member_removed": "Member removed",
   "team.joined": "Teammate joined",
+  "auth.login": "Signed in",
+  "auth.login_failed": "Failed sign-in attempt",
+  "auth.logout": "Signed out",
+  "org.renamed": "Workspace renamed",
+  "database.updated": "Database updated",
+  "database.policy_updated": "Backup policy updated",
+  "database.connection_rotated": "Connection string rotated",
+  "storage.created": "Storage target added",
+  "storage.updated": "Storage target updated",
+  "storage.deleted": "Storage target deleted",
+  "storage.tested": "Storage write test passed",
+  "storage.test_failed": "Storage write test failed",
+  "webhook.created": "Webhook added",
+  "webhook.deleted": "Webhook deleted",
+  "webhook.tested": "Webhook test sent",
+  "alert.acknowledged": "Alert acknowledged",
+  "alert.resolved": "Alert resolved",
+  "backup.pruned": "Backup pruned by retention",
+  "backup.manifest_downloaded": "Backup manifest downloaded",
+  "backup.restore_failed": "Restore failed",
 };
 
 export function settingsScreen(ctx: Ctx, section: SettingsSection = "preferences"): HTMLElement {
   const root = h("div", {}, spinner("Loading settings…"));
-  const render = ({ webhooks, auditEvents, members, invites }: {
+  const render = ({ webhooks, auditEvents, auditNextCursor, members, invites }: {
     webhooks: Awaited<ReturnType<typeof api.webhooks>>["webhooks"];
     auditEvents: Awaited<ReturnType<typeof api.auditEvents>>["auditEvents"];
+    auditNextCursor: string | null;
     members: TeamMember[];
     invites: TeamInvite[];
   }) => {
@@ -317,13 +376,22 @@ export function settingsScreen(ctx: Ctx, section: SettingsSection = "preferences
         });
       };
 
-      const addWebhookBtn = h("button", { class: "btn btn-primary", type: "button" },
-        icon("plus", 15), "Add webhook");
+      const addWebhookBtn = h("button", { class: "btn btn-primary", type: "button",
+        ...(canManage ? {} : { disabled: true, title: "Only workspace owners and admins can manage webhooks." }) },
+        icon("plus", 15), "Add webhook") as HTMLButtonElement;
       addWebhookBtn.addEventListener("click", () => openWebhookModal(ctx, addWebhookBtn));
 
       const webhookRows = webhooks.map((webhook) => {
         const del = h("button", { class: "btn btn-danger btn-small", type: "button",
+          ...(canManage ? {} : { disabled: true }),
           "aria-label": `Delete webhook ${webhook.url}` }, "Delete") as HTMLButtonElement;
+        const test = h("button", { class: "btn btn-ghost btn-small", type: "button",
+          ...(canManage ? {} : { disabled: true }) }, "Test") as HTMLButtonElement;
+        test.addEventListener("click", async () => {
+          busyButton(test, true, "Sending…");
+          try { await api.testWebhook(webhook.id); toast("Test delivery accepted."); ctx.rerender(); }
+          catch (error) { toast(errText(error), "error"); busyButton(test, false); }
+        });
         del.addEventListener("click", async () => {
           busyButton(del, true, "Deleting…");
           try { await api.deleteWebhook(webhook.id); toast("Webhook deleted."); ctx.rerender(); }
@@ -332,8 +400,10 @@ export function settingsScreen(ctx: Ctx, section: SettingsSection = "preferences
         return h("div", { class: "attention-row" },
           h("div", { class: "grow" },
             h("div", { class: "mono", style: "overflow-wrap:anywhere" }, webhook.url),
-            h("div", { class: "db-meta" }, `added ${relativeTime(webhook.createdAt)} · ${shortId(webhook.id)}`)),
-          del);
+            h("div", { class: "db-meta" },
+              `added ${relativeTime(webhook.createdAt)} · ${shortId(webhook.id)}` +
+              (webhook.lastError ? ` · last error: ${webhook.lastError}` : ""))),
+          test, del);
       });
 
       const inviteBtn = h("button", { class: "btn btn-primary", type: "button" },
@@ -379,10 +449,12 @@ export function settingsScreen(ctx: Ctx, section: SettingsSection = "preferences
               `invited ${relativeTime(invite.createdAt)} · expires ${absoluteTime(invite.expiresAt)}`)),
           h("td", { "data-label": "Role" }, h("span", { class: "pill" }, invite.role)),
           h("td", { class: "num", "data-label": "Last sign-in" }, "—"),
-          h("td", { class: "num", "data-label": "Action" }, canManage ? revoke : null));
+          h("td", { class: "num", "data-label": "Action" },
+            canManage && (invite.role !== "admin" || ctx.me.user.role === "owner")
+              ? revoke : null));
       });
 
-      const auditRows = auditEvents.map((event) => h("tr", {},
+      const auditRowFor = (event: typeof auditEvents[number]) => h("tr", {},
         h("td", { class: "cell-main" },
           h("b", {}, AUDIT_LABELS[event.action]
             ?? titleCaseRule(event.action.replaceAll(".", "_"))),
@@ -392,7 +464,26 @@ export function settingsScreen(ctx: Ctx, section: SettingsSection = "preferences
               .filter(Boolean).join(" · ") || "—")),
         h("td", { class: "num", "data-label": "When", title: absoluteTime(event.createdAt) },
           relativeTime(event.createdAt)),
-      ));
+      );
+      const auditTbody = h("tbody", {}, ...auditEvents.map(auditRowFor));
+      const auditMore = auditNextCursor
+        ? h("button", { class: "btn btn-ghost btn-small", type: "button" },
+            "Load older events") as HTMLButtonElement
+        : null;
+      if (auditMore) {
+        let cursor: string | null = auditNextCursor;
+        auditMore.addEventListener("click", async () => {
+          if (!cursor) return;
+          busyButton(auditMore, true, "Loading…");
+          try {
+            const page = await api.auditEvents(100, cursor);
+            auditTbody.append(...page.auditEvents.map(auditRowFor));
+            cursor = page.nextCursor;
+            if (!cursor) auditMore.remove();
+            else busyButton(auditMore, false);
+          } catch (error) { toast(errText(error), "error"); busyButton(auditMore, false); }
+        });
+      }
 
       const prefRow = (label: string, help: string | null, control: HTMLElement) =>
         h("div", { class: "pref-row" },
@@ -417,9 +508,12 @@ export function settingsScreen(ctx: Ctx, section: SettingsSection = "preferences
                 b.addEventListener("click", () => openUsername(b)); return b; })()),
             prefRow("Role", null, roleInput),
             prefRow("Workspace name", "Shown in the workspace switcher",
-              (() => { const b = h("button", { class: "btn btn-ghost btn-small", type: "button" },
-                  ctx.me.org.name, " · Rename");
-                b.addEventListener("click", () => openOrgRename(b)); return b; })()),
+              (() => { const isOwner = ctx.me.user.role === "owner";
+                const b = h("button", { class: "btn btn-ghost btn-small", type: "button",
+                  ...(isOwner ? {} : { disabled: true, title: "Only the workspace owner can rename the workspace." }) },
+                  ctx.me.org.name, isOwner ? " · Rename" : "") as HTMLButtonElement;
+                if (isOwner) b.addEventListener("click", () => openOrgRename(b));
+                return b; })()),
           ),
           h("div", { style: "display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap" },
             h("h2", { class: "prefs-h2", id: "team" }, "Team"),
@@ -452,7 +546,8 @@ export function settingsScreen(ctx: Ctx, section: SettingsSection = "preferences
                   h("thead", {}, h("tr", {},
                     h("th", { scope: "col" }, "Event"),
                     h("th", { scope: "col", class: "num" }, "When"))),
-                  h("tbody", {}, ...auditRows)))
+                  auditTbody),
+                auditMore ? h("div", { style: "padding:14px" }, auditMore) : null)
             : emptyState("Nothing audited yet",
                 "Connecting a database, downloading a backup, and requesting a restore all land here."),
           h("dl", { class: "kv", style: "margin-top:28px" },
@@ -466,10 +561,14 @@ export function settingsScreen(ctx: Ctx, section: SettingsSection = "preferences
       }
   };
   void swr("settings", async () => {
-      const [{ webhooks }, { auditEvents }, team] = await Promise.all([
+      const [{ webhooks }, audit, team] = await Promise.all([
         api.webhooks(), api.auditEvents(100), api.team(),
       ]);
-      return { webhooks, auditEvents, members: team.members, invites: team.invites };
+      return {
+        webhooks, auditEvents: audit.auditEvents,
+        auditNextCursor: audit.nextCursor,
+        members: team.members, invites: team.invites,
+      };
     }, render).catch((error: unknown) => guard(ctx, error, root));
   return root;
 }

@@ -1,4 +1,4 @@
-import { api, ApiError, type Alert, type AuditEvent, type Backup, type Database, type Me, type StorageTarget, type TestConnectionResult } from "./api.ts";
+import { api, ApiError, roleAtLeast, type Alert, type AuditEvent, type Backup, type Database, type Me, type StorageTarget, type TestConnectionResult } from "./api.ts";
 import { announce, busyButton, emptyState, errorState, field, h, healthBadge, icon, mark, openSheet, textInput, toast } from "./dom.ts";
 import { absoluteTime, formatBytes, formatDuration, formatInterval, healthLabel, relativeTime, titleCaseRule, type HealthState } from "./format.ts";
 import { computeOverview } from "./overview.ts";
@@ -84,6 +84,7 @@ export function loginScreen(ctx: { setMe: (me: Me) => void }): HTMLElement {
         dialog.close();
         dialog.remove();
         ctx.setMe(me);
+        if (me.inviteNotice) toast(me.inviteNotice, "error");
         navigate("#/");
       } catch (error) {
         submitting = false;
@@ -287,7 +288,7 @@ function attentionQueue(databases: Database[], rerender: () => void): HTMLElemen
 function openDbMenu(db: Database, invoker: HTMLButtonElement, ctx: Ctx): void {
   document.querySelector(".db-menu")?.remove();
   const paused = db.status === "paused" || db.health === "paused";
-  const items: Array<{ label: string; danger?: boolean; run: () => void }> = [
+  const allItems: Array<{ label: string; danger?: boolean; minRole?: "admin" | "owner"; run: () => void }> = [
     { label: "Open", run: () => navigate(`#/databases/${db.id}`) },
     { label: "Back up now", run: () => void (async () => {
         try {
@@ -296,7 +297,7 @@ function openDbMenu(db: Database, invoker: HTMLButtonElement, ctx: Ctx): void {
           window.setTimeout(ctx.rerender, 2500);
         } catch (error) { toast(errText(error), "error"); }
       })() },
-    { label: paused ? "Resume watching" : "Pause watching", run: () => void (async () => {
+    { label: paused ? "Resume watching" : "Pause watching", minRole: "admin", run: () => void (async () => {
         try {
           await api.patchDatabase(db.id, { status: paused ? "watching" : "paused" });
           apiCache.invalidate("databases");
@@ -306,7 +307,7 @@ function openDbMenu(db: Database, invoker: HTMLButtonElement, ctx: Ctx): void {
         } catch (error) { toast(errText(error), "error"); }
       })() },
     { label: "Settings", run: () => navigate(`#/databases/${db.id}/settings`) },
-    { label: "Delete", danger: true, run: () => {
+    { label: "Delete", danger: true, minRole: "owner", run: () => {
         const typed = textInput({ id: "del-confirm", autocomplete: "off", placeholder: db.name });
         const confirmBtn = h("button", { class: "btn btn-danger", type: "submit" }, "Delete") as HTMLButtonElement;
         const cancelBtn = h("button", { class: "btn btn-ghost", type: "button" }, "Cancel");
@@ -331,6 +332,7 @@ function openDbMenu(db: Database, invoker: HTMLButtonElement, ctx: Ctx): void {
         });
       } },
   ];
+  const items = allItems.filter((item) => !item.minRole || roleAtLeast(ctx.me, item.minRole));
   const menu = h("div", { class: "db-menu", role: "menu", "aria-label": `Actions for ${db.name}` });
   const buttons = items.map((item) => {
     const btn = h("button", {
@@ -340,8 +342,14 @@ function openDbMenu(db: Database, invoker: HTMLButtonElement, ctx: Ctx): void {
     btn.addEventListener("click", () => { close(); item.run(); });
     return btn;
   });
-  // Separator before Delete.
-  menu.append(...buttons.slice(0, 4), h("div", { class: "db-menu-sep", "aria-hidden": "true" }), buttons[4]!);
+  // Separator before Delete (when present for this role).
+  const deleteIdx = items.findIndex((item) => item.danger);
+  if (deleteIdx >= 0) {
+    menu.append(...buttons.slice(0, deleteIdx),
+      h("div", { class: "db-menu-sep", "aria-hidden": "true" }), buttons[deleteIdx]!);
+  } else {
+    menu.append(...buttons);
+  }
   const close = () => {
     menu.remove();
     invoker.setAttribute("aria-expanded", "false");
@@ -597,6 +605,7 @@ export function overviewScreen(ctx: Ctx): HTMLElement {
   let targets: StorageTarget[] = [];
   let recent: Array<Backup & { dbName: string }> = [];
   let loaded = false;
+  const loadErrors = new Set<string>();
 
   const stat = (label: string, value: string, sub: string, tone = "") =>
     h("article", { class: `stat-card ov-stat ${tone}` },
@@ -643,7 +652,9 @@ export function overviewScreen(ctx: Ctx): HTMLElement {
                 : "Latest copy is not freshly verified.")),
           healthBadge(db.health)))
       : [h("p", { class: "ov-clear" }, icon("shield", 16),
-          " Nothing needs attention. Every watched database has a fresh, restore-tested copy.")];
+          loadErrors.size > 0
+            ? " Some data could not be loaded, so this may not be the full picture."
+            : " Nothing needs attention. Every watched database has a fresh, restore-tested copy.")];
     const backupRows = recent.length
       ? recent.slice(0, 6).map((b) => h("div", { class: "ov-row" },
           h("span", { class: `health-dot health-dot-${b.status === "verified" || b.status === "succeeded" ? "healthy" : b.status === "failed" ? "failing" : "pending"}`, "aria-hidden": "true" }),
@@ -687,9 +698,12 @@ export function overviewScreen(ctx: Ctx): HTMLElement {
           targets.length ? `${targets.length} storage target${targets.length === 1 ? "" : "s"}` : "Latest copy per database"),
         stat("Databases watched", String(m.total),
           `${databases.filter((d) => d.status !== "paused").length} active · ${m.byHealth.paused} paused`),
-        stat("Open alerts", String(m.openAlerts),
-          m.openAlerts ? "Unresolved right now" : "All clear",
-          m.openAlerts ? "ov-stat-warn" : "")),
+        stat("Open alerts",
+          loadErrors.has("alerts") ? "unknown" : String(m.openAlerts),
+          loadErrors.has("alerts")
+            ? "Alerts could not be loaded — this is not an all-clear"
+            : m.openAlerts ? "Unresolved right now" : "All clear",
+          m.openAlerts || loadErrors.has("alerts") ? "ov-stat-warn" : "")),
       h("div", { class: "ov-grid" },
         panel("Health breakdown", "#/databases", "All databases",
           h("div", { class: "ov-health" }, donut(m.byHealth, m.total),
@@ -732,11 +746,14 @@ export function overviewScreen(ctx: Ctx): HTMLElement {
       });
   }).catch(fail);
   void swr("alerts", () => api.alerts().then((r) => r.alerts),
-    (rows) => { alerts = rows; render(); }).catch(() => { /* stat stays 0 */ });
+    (rows) => { alerts = rows; loadErrors.delete("alerts"); render(); },
+    () => { loadErrors.add("alerts"); render(); }).catch(() => {});
   void swr("audit", () => api.auditEvents(12).then((r) => r.auditEvents),
-    (rows) => { audit = rows; render(); }).catch(() => { /* panel stays empty */ });
+    (rows) => { audit = rows; loadErrors.delete("audit"); render(); },
+    () => { loadErrors.add("audit"); render(); }).catch(() => {});
   void swr("storage-targets", () => api.storageTargets().then((r) => r.storageTargets),
-    (rows) => { targets = rows; render(); }).catch(() => { /* panel stays empty */ });
+    (rows) => { targets = rows; loadErrors.delete("storage"); render(); },
+    () => { loadErrors.add("storage"); render(); }).catch(() => {});
   return root;
 }
 
@@ -862,9 +879,12 @@ export function openConnectDrawer(ctx: Ctx, invoker?: HTMLElement): void {
 
 export function connectButton(ctx: Ctx, className = "btn btn-primary",
   label = "Connect database"): HTMLButtonElement {
-  const btn = h("button", { class: className, type: "button" },
-    icon("plus", 15), label) as HTMLButtonElement;
-  btn.addEventListener("click", () => openConnectDrawer(ctx, btn));
+  const allowed = roleAtLeast(ctx.me, "admin");
+  const btn = h("button", {
+    class: className, type: "button",
+    ...(allowed ? {} : { disabled: true, title: "Only workspace owners and admins can connect databases." }),
+  }, icon("plus", 15), label) as HTMLButtonElement;
+  if (allowed) btn.addEventListener("click", () => openConnectDrawer(ctx, btn));
   return btn;
 }
 

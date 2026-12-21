@@ -6,7 +6,7 @@ import { connectButton, connectScreen, databasesScreen, integrationsScreen, logi
 import { alertsScreen, settingsScreen, storageScreen } from "./settings.ts";
 import { landingScreen } from "./landing.ts";
 import { navigate, parseRoute, resolveRoute, type Route } from "./router.ts";
-import { swr } from "./cache.ts";
+import { clearApiCache, swr } from "./cache.ts";
 
 
 const root = document.getElementById("app");
@@ -20,7 +20,10 @@ const ctx: Ctx = {
     if (!me) throw new Error("not signed in");
     return me;
   },
-  setMe(next: Me | null) { me = next; meChecked = true; },
+  setMe(next: Me | null) {
+    if (next?.user.id !== me?.user.id) clearApiCache();
+    me = next; meChecked = true;
+  },
   rerender() { render(); },
 };
 
@@ -126,6 +129,7 @@ function avatarMenu(initial: string, doLogout: () => Promise<void>): HTMLElement
 function shell(route: Route, content: HTMLElement): HTMLElement {
   const doLogout = async () => {
     try { await api.logout(); } catch { /* session may already be gone */ }
+    clearApiCache();
     me = null;
     toast("Signed out.");
     navigate("#/welcome");
@@ -143,10 +147,10 @@ function shell(route: Route, content: HTMLElement): HTMLElement {
       class: "rail-item", href: item.path, "aria-label": item.label,
       ...(item.routes.includes(route.name) ? { "aria-current": "page" } : {}),
     }, icon(item.icon, 20), h("span", { class: "rail-tip" }, item.label))),
-    (() => { const b = h("button", { class: "rail-item", type: "button",
+    ...(me && me.user.role !== "member" ? [(() => { const b = h("button", { class: "rail-item", type: "button",
         "aria-label": "Connect database" },
         icon("plus", 20), h("span", { class: "rail-tip" }, "Connect database"));
-      b.addEventListener("click", () => openConnectDrawer(ctx, b)); return b; })(),
+      b.addEventListener("click", () => openConnectDrawer(ctx, b)); return b; })()] : []),
     h("div", { class: "rail-foot" }, logout),
   );
 
@@ -286,7 +290,10 @@ function render(): void {
     return;
   }
   if (decision.route.name === "login") {
-    root!.replaceChildren(loginScreen({ setMe: (next) => { me = next; meChecked = true; } }));
+    root!.replaceChildren(loginScreen({ setMe: (next) => {
+      if (next.user.id !== me?.user.id) clearApiCache();
+      me = next; meChecked = true;
+    } }));
     return;
   }
 

@@ -2,7 +2,15 @@ import { hostname } from "node:os";
 import type { Job, JobKind } from "../contracts.ts";
 import { createTcpDb } from "../db/index.ts";
 import { parseEnv } from "../env.ts";
-import { claim, complete, fail, reclaimStale } from "../queue/index.ts";
+import {
+  claim,
+  complete,
+  fail,
+  heartbeat,
+  isPermanentError,
+  reapStuckDomainRows,
+  reclaimStale,
+} from "../queue/index.ts";
 import { dispatchAlert } from "./alerts.ts";
 import { runBackupJob } from "./backup.ts";
 import { runPruneJob } from "./prune.ts";
@@ -106,15 +114,29 @@ async function alertExhaustedJob(
  * a sanitised error and alert if retries are exhausted (backup/verify only).
  * Returns true when the job succeeded.
  */
-export async function processJob(deps: WorkerDeps, job: Job): Promise<boolean> {
+export async function processJob(
+  deps: WorkerDeps,
+  job: Job,
+  workerId?: string,
+): Promise<boolean> {
+  // Lease heartbeat: refresh locked_at while the job runs so a long dump
+  // is never reclaimed (and duplicated) by another worker.
+  const heartbeatTimer = workerId
+    ? setInterval(() => {
+        void heartbeat(deps.db, job.id, workerId).catch(() => {});
+      }, 60_000)
+    : undefined;
   try {
     await dispatchJob(deps, job);
-    await complete(deps.db, job.id);
+    await complete(deps.db, job.id, workerId);
     return true;
   } catch (err) {
     const message = sanitizeMessage(errorMessage(err));
     try {
-      const { willRetry } = await fail(deps.db, job.id, message);
+      const { willRetry } = await fail(deps.db, job.id, message, {
+        workerId,
+        permanent: isPermanentError(err) || job.kind === "restore",
+      });
       if (!willRetry && (job.kind === "backup" || job.kind === "verify")) {
         await alertExhaustedJob(deps, job, message);
       }
@@ -124,6 +146,8 @@ export async function processJob(deps: WorkerDeps, job: Job): Promise<boolean> {
       );
     }
     return false;
+  } finally {
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
   }
 }
 
@@ -133,9 +157,10 @@ export async function runWorkerOnce(
   workerId: string,
 ): Promise<{ job: Job; succeeded: boolean } | null> {
   await reclaimStale(deps.db, STALE_LOCK_MS);
+  await reapStuckDomainRows(deps.db).catch(() => ({ backups: 0, verifications: 0 }));
   const job = await claim(deps.db, workerId, JOB_KINDS);
   if (!job) return null;
-  const succeeded = await processJob(deps, job);
+  const succeeded = await processJob(deps, job, workerId);
   return { job, succeeded };
 }
 

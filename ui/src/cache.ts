@@ -39,10 +39,17 @@ export const CACHE_TTL_MS = 15_000;
  * immediately (instant route change), then fetch and apply fresh data.
  * Errors only surface when there was nothing cached to show.
  */
+/** Drop every cached read (logout / identity change: never show the
+ *  previous account's data to the next sign-in). */
+export function clearApiCache(): void {
+  apiCache.invalidate();
+}
+
 export async function swr<T>(
   key: string,
   fetcher: () => Promise<T>,
   apply: (data: T) => void,
+  onError?: (error: unknown) => void,
 ): Promise<void> {
   const stale = apiCache.getStale<T>(key);
   if (stale !== undefined) apply(stale);
@@ -51,6 +58,9 @@ export async function swr<T>(
     apiCache.set(key, fresh, CACHE_TTL_MS);
     apply(fresh);
   } catch (error) {
+    // Stale data stays on screen, but the caller is told it may be stale
+    // so it never presents an old all-clear as current truth.
+    onError?.(error);
     if (stale === undefined) throw error;
   }
 }

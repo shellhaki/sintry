@@ -33,7 +33,7 @@ export function computeOverview(databases: Database[], alerts: Alert[]): Overvie
     verified: byHealth.healthy,
     failing: byHealth.failing,
     attention: byHealth.failing + byHealth.degraded,
-    openAlerts: alerts.filter((a) => a.status === "open").length,
+    openAlerts: alerts.filter((a) => a.status === "open" || a.status === "acknowledged").length,
     storageBytes: databases.reduce((sum, d) => sum + (d.sizeBytes ?? 0), 0),
     lastProofAt,
     byHealth,

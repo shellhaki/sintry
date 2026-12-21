@@ -4,6 +4,7 @@ import { parseConnectionString } from "../connection.ts";
 import { decryptString } from "../crypto/index.ts";
 import type { Env } from "../env.ts";
 import { S3Storage } from "../storage/index.ts";
+import { validateHttpUrlTarget } from "../ssrf.ts";
 
 /**
  * Shared worker plumbing: dependency shape, row types, pg_dump/pg_restore
@@ -106,18 +107,24 @@ export type ResetScratch = (connectionString: string) => Promise<void>;
 
 export type FetchFn = (
   url: string,
-  init: { method: string; headers: Record<string, string>; body: string },
+  init: {
+    method: string;
+    headers: Record<string, string>;
+    body: string;
+    redirect?: "manual";
+    signal?: AbortSignal;
+  },
 ) => Promise<{ ok: boolean; status: number }>;
 
 export interface WorkerDeps {
   db: Db;
   env: Env;
   storageFor: StorageFor;
-  spawnFn?: SpawnFn;
-  probeSource?: ProbeSource;
-  probeScratch?: ProbeScratch;
-  resetScratch?: ResetScratch;
-  fetchFn?: FetchFn;
+  spawnFn?: SpawnFn | undefined;
+  probeSource?: ProbeSource | undefined;
+  probeScratch?: ProbeScratch | undefined;
+  resetScratch?: ResetScratch | undefined;
+  fetchFn?: FetchFn | undefined;
   /** Injectable clock for tests. */
   now?: () => Date;
 }
@@ -235,39 +242,59 @@ export async function loadBackup(db: Db, backupId: string): Promise<BackupRow> {
  */
 export function defaultStorageFor(env: Env): StorageFor {
   return async (target) => {
-    const bucket = target?.bucket ?? env.STORAGE_BUCKET;
-    const endpoint = target?.endpoint ?? env.STORAGE_ENDPOINT;
-    const region = target?.region ?? env.STORAGE_REGION;
-    let accessKeyId = env.STORAGE_ACCESS_KEY_ID;
-    let secretAccessKey = env.STORAGE_SECRET_ACCESS_KEY;
-    if (target?.access_key_id_encrypted && target?.secret_access_key_encrypted) {
-      accessKeyId = await decryptString(env.SINTRY_MASTER_KEY, target.access_key_id_encrypted);
-      secretAccessKey = await decryptString(
-        env.SINTRY_MASTER_KEY,
-        target.secret_access_key_encrypted,
-      );
-    } else if (target?.credentials_encrypted) {
-      const plain = await decryptString(env.SINTRY_MASTER_KEY, target.credentials_encrypted);
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(plain);
-      } catch {
+    // Kind check: managed env credentials only ever go to the managed env
+    // endpoint; BYO targets use only their own decrypted credentials and
+    // endpoint. A null target is legacy managed storage.
+    let bucket: string | undefined;
+    let endpoint: string | undefined;
+    let region: string | undefined;
+    let accessKeyId: string | undefined;
+    let secretAccessKey: string | undefined;
+    if (!target || target.kind === "managed") {
+      bucket = env.STORAGE_BUCKET;
+      endpoint = env.STORAGE_ENDPOINT;
+      region = env.STORAGE_REGION ?? target?.region ?? undefined;
+      accessKeyId = env.STORAGE_ACCESS_KEY_ID;
+      secretAccessKey = env.STORAGE_SECRET_ACCESS_KEY;
+    } else {
+      bucket = target.bucket ?? undefined;
+      endpoint = target.endpoint ?? undefined;
+      region = target.region ?? undefined;
+      if (target.access_key_id_encrypted && target.secret_access_key_encrypted) {
+        accessKeyId = await decryptString(env.SINTRY_MASTER_KEY, target.access_key_id_encrypted);
+        secretAccessKey = await decryptString(
+          env.SINTRY_MASTER_KEY,
+          target.secret_access_key_encrypted,
+        );
+      } else if (target.credentials_encrypted) {
+        const plain = await decryptString(env.SINTRY_MASTER_KEY, target.credentials_encrypted);
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(plain);
+        } catch {
+          throw new SintryError(
+            "storage_credentials_invalid",
+            "Stored storage credentials could not be read. Re-enter the bucket credentials.",
+            500,
+          );
+        }
+        const creds = parsed as { accessKeyId?: unknown | undefined; secretAccessKey?: unknown };
+        if (typeof creds.accessKeyId !== "string" || typeof creds.secretAccessKey !== "string") {
+          throw new SintryError(
+            "storage_credentials_invalid",
+            "Stored storage credentials are incomplete. Re-enter the bucket credentials.",
+            500,
+          );
+        }
+        accessKeyId = creds.accessKeyId;
+        secretAccessKey = creds.secretAccessKey;
+      } else {
         throw new SintryError(
           "storage_credentials_invalid",
-          "Stored storage credentials could not be read. Re-enter the bucket credentials.",
+          "That bring-your-own storage target has no stored credentials. Re-enter the bucket credentials.",
           500,
         );
       }
-      const creds = parsed as { accessKeyId?: unknown; secretAccessKey?: unknown };
-      if (typeof creds.accessKeyId !== "string" || typeof creds.secretAccessKey !== "string") {
-        throw new SintryError(
-          "storage_credentials_invalid",
-          "Stored storage credentials are incomplete. Re-enter the bucket credentials.",
-          500,
-        );
-      }
-      accessKeyId = creds.accessKeyId;
-      secretAccessKey = creds.secretAccessKey;
     }
     if (!bucket || !endpoint || !accessKeyId || !secretAccessKey) {
       throw new SintryError(
@@ -276,6 +303,10 @@ export function defaultStorageFor(env: Env): StorageFor {
         500,
       );
     }
+    validateHttpUrlTarget(endpoint, {
+      allowPrivateHosts: env.SINTRY_ALLOW_PRIVATE_HOSTS,
+      label: "Storage endpoint",
+    });
     return new S3Storage({
       endpoint,
       bucket,
@@ -301,8 +332,11 @@ export interface PgConnectionParts {
  * (the shared parser deliberately never returns it) and must only be placed
  * in the child process environment, never in argv or logs.
  */
-export function pgConnectionParts(connectionString: string): PgConnectionParts {
-  const parsed = parseConnectionString(connectionString);
+export function pgConnectionParts(
+  connectionString: string,
+  opts?: { enforce?: boolean | undefined; allowPrivateHosts?: boolean },
+): PgConnectionParts {
+  const parsed = parseConnectionString(connectionString, opts ?? {});
   let password = "";
   try {
     password = decodeURIComponent(new URL(connectionString.trim()).password);
@@ -462,3 +496,31 @@ export function gunzipStream(): TransformStream<Uint8Array, Uint8Array> {
     Uint8Array
   >;
 }
+
+/** Kills a spawned tool that runs past its budget; resolves its exit code. */
+export async function exitedWithTimeout(
+  proc: SpawnedProcess,
+  timeoutMs: number,
+  label: string,
+): Promise<number> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      proc.exited,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          proc.kill();
+          reject(new SintryError(
+            "spawn_timeout",
+            `${label} did not finish within ${Math.round(timeoutMs / 60000)} minutes and was stopped.`,
+            500,
+          ));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export const SPAWN_TIMEOUT_MS = 6 * 60 * 60 * 1000;

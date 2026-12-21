@@ -1,5 +1,8 @@
 import type { Db } from "../contracts.ts";
-import { enqueue } from "../queue/index.ts";
+import type { Env } from "../env.ts";
+import { enqueueIfAbsent, reapStuckDomainRows } from "../queue/index.ts";
+import { dispatchAlert } from "../worker/alerts.ts";
+import type { FetchFn } from "../worker/shared.ts";
 
 /**
  * Scheduler: honest intervals (never dump more often than 3x the last dump
@@ -201,18 +204,34 @@ export function selectPrunable(
 interface TickRow extends Record<string, unknown> {
   id: string;
   org_id: string;
+  name: string;
   interval_minutes: number;
+  min_interval_minutes: number | null;
   last_dump_duration_ms: number | null;
   last_backup_started_at: string | Date | null;
+  last_success_at: string | Date | null;
+  created_at: string | Date;
+  consecutive_failures: number;
   backup_active: boolean;
   prune_today: boolean;
 }
 
+export interface SchedulerTickDeps {
+  env?: Env | undefined;
+  fetchFn?: FetchFn | undefined;
+}
+
 /**
  * One scheduler tick: enqueue a backup job for every watching database that
- * is due under its effective interval, skipping databases that already have
- * a queued/running backup job, plus one prune job per watching database
- * per UTC day. Start times carry deterministic jitter.
+ * is due under its effective interval (policy interval, 3x last dump
+ * duration, and the policy min_interval_minutes floor), skipping databases
+ * that already have a queued/running backup job, plus one prune job per
+ * watching database per UTC day. Start times carry deterministic jitter.
+ *
+ * Also dispatches backup_overdue (>2x interval without a success) and
+ * connection_broken (>=3 consecutive failed backups) alerts, reaps stuck
+ * domain rows, and isolates per-database errors so one bad row cannot
+ * stop the tick for everyone else.
  *
  * `enqueued` counts backup + prune jobs; `skippedRunning` counts due
  * databases skipped because a backup job was already queued or running.
@@ -220,14 +239,30 @@ interface TickRow extends Record<string, unknown> {
 export async function runSchedulerTick(
   db: Db,
   now: Date = new Date(),
-): Promise<{ enqueued: number; skippedRunning: number }> {
+  deps: SchedulerTickDeps = {},
+): Promise<{ enqueued: number; skippedRunning: number; errors: number }> {
+  await reapStuckDomainRows(db, 2 * 60 * 60 * 1000, now).catch(() => null);
   const rows = await db.query<TickRow>(
     `SELECT d.id,
             d.org_id,
+            d.name,
+            d.created_at,
             COALESCE(p.interval_minutes, d.interval_minutes) AS interval_minutes,
+            p.min_interval_minutes,
             COALESCE(d.last_dump_duration_ms, latest.duration_ms)
               AS last_dump_duration_ms,
             latest.started_at AS last_backup_started_at,
+            (SELECT max(b.finished_at) FROM backups b
+              WHERE b.database_id = d.id AND b.status = 'succeeded')
+              AS last_success_at,
+            (SELECT count(*)::int FROM backups b
+              WHERE b.database_id = d.id AND b.status = 'failed'
+                AND b.created_at > $1::timestamptz - interval '7 days'
+                AND b.created_at > COALESCE(
+                      (SELECT max(b2.created_at) FROM backups b2
+                        WHERE b2.database_id = d.id AND b2.status = 'succeeded'),
+                      '-infinity'::timestamptz))
+              AS consecutive_failures,
             EXISTS (
               SELECT 1 FROM jobs j
                WHERE j.kind = 'backup'
@@ -262,48 +297,95 @@ export async function runSchedulerTick(
 
   let enqueued = 0;
   let skippedRunning = 0;
+  let errors = 0;
   const daySeed = now.toISOString().slice(0, 10);
 
   for (const row of rows) {
-    const interval = effectiveIntervalMinutes(
-      row.interval_minutes,
-      row.last_dump_duration_ms,
-    );
-    const lastStarted =
-      row.last_backup_started_at === null
-        ? null
-        : new Date(row.last_backup_started_at);
-    if (isDue(now, lastStarted, interval)) {
-      if (row.backup_active) {
-        skippedRunning++;
-      } else {
-        const jitterCap = Math.min(MAX_JITTER_MS, (interval * MINUTE_MS) / 4);
-        await enqueue(
+    try {
+      const interval = Math.max(
+        effectiveIntervalMinutes(row.interval_minutes, row.last_dump_duration_ms),
+        row.min_interval_minutes ?? 0,
+      );
+      const lastStarted =
+        row.last_backup_started_at === null
+          ? null
+          : new Date(row.last_backup_started_at);
+      if (isDue(now, lastStarted, interval)) {
+        if (row.backup_active) {
+          skippedRunning++;
+        } else {
+          const jitterCap = Math.min(MAX_JITTER_MS, (interval * MINUTE_MS) / 4);
+          const { deduped } = await enqueueIfAbsent(
+            db,
+            "backup",
+            { databaseId: row.id },
+            {
+              orgId: row.org_id,
+              runAt: new Date(
+                now.getTime() + jitterMs(`backup:${row.id}:${daySeed}`, jitterCap),
+              ),
+            },
+          );
+          if (deduped) skippedRunning++;
+          else enqueued++;
+        }
+      }
+      if (!row.prune_today) {
+        const { deduped } = await enqueueIfAbsent(
           db,
-          "backup",
+          "prune",
           { databaseId: row.id },
           {
+            orgId: row.org_id,
             runAt: new Date(
-              now.getTime() + jitterMs(`backup:${row.id}:${daySeed}`, jitterCap),
+              now.getTime() + jitterMs(`prune:${row.id}:${daySeed}`, MAX_JITTER_MS),
             ),
           },
         );
-        enqueued++;
+        if (!deduped) enqueued++;
       }
-    }
-    if (!row.prune_today) {
-      await enqueue(
-        db,
-        "prune",
-        { databaseId: row.id },
-        {
-          runAt: new Date(
-            now.getTime() + jitterMs(`prune:${row.id}:${daySeed}`, MAX_JITTER_MS),
-          ),
-        },
+
+      // Overdue: no successful backup within twice the interval. A brand
+      // new database gets the same grace from its creation time.
+      const lastSuccess = row.last_success_at ? new Date(row.last_success_at) : null;
+      const overdueSince = lastSuccess ?? new Date(row.created_at);
+      if (now.getTime() - overdueSince.getTime() > 2 * interval * MINUTE_MS) {
+        await dispatchAlert(
+          db,
+          deps.env,
+          {
+            databaseId: row.id,
+            orgId: row.org_id,
+            rule: "backup_overdue",
+            message:
+              `No successful backup of ${row.name} within twice its ` +
+              `${interval}-minute interval. Check the database connection and storage.`,
+          },
+          deps.fetchFn,
+        );
+      }
+      if ((row.consecutive_failures ?? 0) >= 3) {
+        await dispatchAlert(
+          db,
+          deps.env,
+          {
+            databaseId: row.id,
+            orgId: row.org_id,
+            rule: "connection_broken",
+            message:
+              `Backups of ${row.name} have failed ${row.consecutive_failures} times in a row. ` +
+              `The connection string or credentials may have changed; rotate them in Sintry if so.`,
+          },
+          deps.fetchFn,
+        );
+      }
+    } catch (err) {
+      errors++;
+      console.error(
+        `scheduler: database ${row.id} failed: ` +
+          (err instanceof Error ? err.name : "unknown"),
       );
-      enqueued++;
     }
   }
-  return { enqueued, skippedRunning };
+  return { enqueued, skippedRunning, errors };
 }
