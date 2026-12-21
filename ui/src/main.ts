@@ -5,6 +5,7 @@ import { databaseScreen } from "./detail.ts";
 import { connectScreen, loginScreen, overviewScreen, type Ctx } from "./screens.ts";
 import { alertsScreen, settingsScreen, storageScreen } from "./settings.ts";
 import { navigate, parseRoute, type Route } from "./router.ts";
+import { prefetch } from "./cache.ts";
 
 const root = document.getElementById("app");
 if (!root) throw new Error("missing #app");
@@ -73,6 +74,14 @@ window.addEventListener("keydown", (event) => {
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
     event.preventDefault();
     if (me) openPalette();
+    return;
+  }
+  const target = event.target as HTMLElement | null;
+  const typing = target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA"
+    || target.tagName === "SELECT" || target.isContentEditable);
+  if (me && !typing && !event.metaKey && !event.ctrlKey && !event.altKey
+      && event.key.toLowerCase() === "c") {
+    navigate("#/connect");
   }
 });
 
@@ -120,6 +129,24 @@ function shell(route: Route, content: HTMLElement): HTMLElement {
       "Watching"),
   );
   const main = h("main", { class: "main", id: "main" }, content);
+  // Snappy: warm route data on hover/focus so the click renders instantly.
+  const PREFETCH: Record<string, () => void> = {
+    "#/": () => prefetch("databases", () => api.databases().then((r) => r.databases)),
+    "#/storage": () => prefetch("storage", () => api.storageTargets().then((r) => r.storageTargets)),
+    "#/alerts": () => prefetch("alerts", () => api.alerts().then((r) => r.alerts)),
+    "#/settings": () => prefetch("settings", async () => {
+      const [{ webhooks }, { auditEvents }] = await Promise.all([api.webhooks(), api.auditEvents(100)]);
+      return { webhooks, auditEvents };
+    }),
+  };
+  for (const item of NAV) {
+    const warm = PREFETCH[item.path];
+    if (!warm) continue;
+    for (const link of Array.from(sidebar.querySelectorAll(`a[href="${item.path}"]`))) {
+      link.addEventListener("pointerenter", warm);
+      link.addEventListener("focus", warm);
+    }
+  }
   const mobileNav = h("nav", { class: "mobile-nav", "aria-label": "Primary" },
     ...NAV.map((item) => h("a", {
       class: "mobile-item", href: item.path,

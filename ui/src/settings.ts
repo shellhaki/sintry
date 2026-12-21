@@ -3,6 +3,7 @@ import type { Ctx } from "./screens.ts";
 import { busyButton, emptyState, errorState, field, h, healthBadge, mark, openDialog, spinner, textInput, toast } from "./dom.ts";
 import { absoluteTime, relativeTime, shortId, titleCaseRule } from "./format.ts";
 import { navigate } from "./router.ts";
+import { swr } from "./cache.ts";
 
 function errText(error: unknown): string {
   return error instanceof Error ? error.message : "Something went wrong. Try again.";
@@ -69,9 +70,7 @@ function addByoDialog(ctx: Ctx, invoker: HTMLElement): void {
 
 export function storageScreen(ctx: Ctx): HTMLElement {
   const root = h("div", {}, spinner("Loading storage targets…"));
-  void (async () => {
-    try {
-      const { storageTargets } = await api.storageTargets();
+  const render = (storageTargets: StorageTarget[]) => {
       const addBtn = h("button", { class: "btn btn-primary", type: "button" }, "Add your bucket");
       addBtn.addEventListener("click", () => addByoDialog(ctx, addBtn));
       const managedBtn = h("button", { class: "btn btn-ghost", type: "button" }, "Use Sintry-managed") as HTMLButtonElement;
@@ -130,8 +129,9 @@ export function storageScreen(ctx: Ctx): HTMLElement {
               "Add your own S3-compatible bucket, or use Sintry-managed storage if this deployment offers it. A backup needs somewhere encrypted to land.",
               addBtn),
       );
-    } catch (error) { guard(ctx, error, root); }
-  })();
+  };
+  void swr("storage", () => api.storageTargets().then((r) => r.storageTargets), render)
+    .catch((error: unknown) => guard(ctx, error, root));
   return root;
 }
 
@@ -139,9 +139,7 @@ export function storageScreen(ctx: Ctx): HTMLElement {
 
 export function alertsScreen(ctx: Ctx): HTMLElement {
   const root = h("div", {}, spinner("Loading alerts…"));
-  void (async () => {
-    try {
-      const { alerts } = await api.alerts();
+  const render = (alerts: Awaited<ReturnType<typeof api.alerts>>["alerts"]) => {
       const open = alerts.filter((a) => a.status === "open");
       const resolved = alerts.filter((a) => a.status !== "open");
       const row = (alert: typeof alerts[number]) => h("div", { class: "attention-row" },
@@ -173,8 +171,9 @@ export function alertsScreen(ctx: Ctx): HTMLElement {
                 h("div", { class: "ledger" }, ...resolved.map(row))) : null,
             ),
       );
-    } catch (error) { guard(ctx, error, root); }
-  })();
+  };
+  void swr("alerts", () => api.alerts().then((r) => r.alerts), render)
+    .catch((error: unknown) => guard(ctx, error, root));
   return root;
 }
 
@@ -182,9 +181,10 @@ export function alertsScreen(ctx: Ctx): HTMLElement {
 
 export function settingsScreen(ctx: Ctx): HTMLElement {
   const root = h("div", {}, spinner("Loading settings…"));
-  void (async () => {
-    try {
-      const [{ webhooks }, { auditEvents }] = await Promise.all([api.webhooks(), api.auditEvents(100)]);
+  const render = ({ webhooks, auditEvents }: {
+    webhooks: Awaited<ReturnType<typeof api.webhooks>>["webhooks"];
+    auditEvents: Awaited<ReturnType<typeof api.auditEvents>>["auditEvents"];
+  }) => {
 
       const orgName = textInput({ id: "org-name", value: ctx.me.org.name, maxlength: 120, required: true });
       const orgSave = h("button", { class: "btn btn-ghost", type: "submit" }, "Save") as HTMLButtonElement;
@@ -292,8 +292,11 @@ export function settingsScreen(ctx: Ctx): HTMLElement {
             : emptyState("Nothing audited yet",
                 "Connecting a database, downloading a backup, and requesting a restore all land here.")),
       );
-    } catch (error) { guard(ctx, error, root); }
-  })();
+  };
+  void swr("settings", async () => {
+      const [{ webhooks }, { auditEvents }] = await Promise.all([api.webhooks(), api.auditEvents(100)]);
+      return { webhooks, auditEvents };
+    }, render).catch((error: unknown) => guard(ctx, error, root));
   return root;
 }
 

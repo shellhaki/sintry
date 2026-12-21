@@ -83,3 +83,64 @@ describe("filterPalette", () => {
     expect(filterPalette("nope")).toEqual([]);
   });
 });
+
+import {
+  CODE_LENGTH, applyBackspace, applyDigit, applyPaste, codeValue, emptyCode,
+  isCompleteCode, resendRemainingSeconds,
+} from "../ui/src/auth-code.ts";
+describe("auth code entry (v3 auto-submit)", () => {
+  test("typing fills left to right and completes at 6", () => {
+    let s = emptyCode();
+    for (const [i, d] of ["1","2","3","4","5"].entries()) {
+      s = applyDigit(s, i, d);
+      expect(isCompleteCode(s)).toBe(false);
+    }
+    s = applyDigit(s, 5, "6");
+    expect(codeValue(s)).toBe("123456");
+    expect(isCompleteCode(s)).toBe(true);
+  });
+  test("non-digits rejected, leading zeros preserved", () => {
+    let s = applyDigit(emptyCode(), 0, "0");
+    s = applyDigit(s, 1, "a");
+    expect(codeValue(s)).toBe("0");
+    s = applyDigit(s, 1, "0");
+    expect(codeValue(s)).toBe("00");
+  });
+  test("paste full code or code embedded in text fills all", () => {
+    expect(codeValue(applyPaste(emptyCode(), 0, "123456"))).toBe("123456");
+    expect(isCompleteCode(applyPaste(emptyCode(), 0, "Your code is 123456."))).toBe(true);
+    expect(codeValue(applyPaste(emptyCode(), 0, "12-34-56"))).toBe("123456");
+  });
+  test("paste partial fills from focus index, capped at 6", () => {
+    const s = applyPaste(applyDigit(emptyCode(), 0, "9"), 1, "23456789");
+    expect(codeValue(s)).toBe("923456");
+    expect(s.length).toBe(CODE_LENGTH);
+  });
+  test("backspace clears current then steps back", () => {
+    let s = applyPaste(emptyCode(), 0, "123");
+    s = applyBackspace(s, 2);
+    expect(codeValue(s)).toBe("12");
+    s = applyBackspace(s, 2);
+    expect(codeValue(s)).toBe("1");
+  });
+  test("resend cooldown counts down and floors at 0", () => {
+    expect(resendRemainingSeconds(1000, 1000, 30)).toBe(30);
+    expect(resendRemainingSeconds(1000, 16000, 30)).toBe(15);
+    expect(resendRemainingSeconds(1000, 999999, 30)).toBe(0);
+  });
+});
+
+import { createCache } from "../ui/src/cache.ts";
+describe("api cache (snappy routes)", () => {
+  test("fresh hit, stale after ttl, invalidate", () => {
+    let now = 0;
+    const cache = createCache(() => now);
+    cache.set("dbs", [1], 1000);
+    expect(cache.get("dbs")).toEqual([1]);
+    now = 1001;
+    expect(cache.get("dbs")).toBeUndefined();
+    expect(cache.getStale("dbs")).toEqual([1]);
+    cache.invalidate("dbs");
+    expect(cache.getStale("dbs")).toBeUndefined();
+  });
+});

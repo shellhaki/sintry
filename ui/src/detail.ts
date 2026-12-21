@@ -3,6 +3,7 @@ import type { Ctx } from "./screens.ts";
 import { busyButton, emptyState, errorState, field, h, healthBadge, mark, openDialog, spinner, textInput, toast } from "./dom.ts";
 import { absoluteTime, formatBytes, formatDuration, formatInterval, relativeTime, shortId, titleCaseRule } from "./format.ts";
 import { navigate } from "./router.ts";
+import { apiCache, swr } from "./cache.ts";
 
 function errText(error: unknown): string {
   return error instanceof Error ? error.message : "Something went wrong. Try again.";
@@ -262,10 +263,13 @@ function settingsTab(db: Database, ctx: Ctx): HTMLElement {
   });
 
   pauseBtn.addEventListener("click", async () => {
+    const next = db.status === "paused" ? "watching" : "paused";
     busyButton(pauseBtn, true, "Working…");
+    toast(next === "paused" ? "Watching paused. Existing backups stay put." : "Watching resumed.");
     try {
-      await api.patchDatabase(db.id, { status: db.status === "paused" ? "watching" : "paused" });
-      toast(db.status === "paused" ? "Watching resumed." : "Watching paused. Existing backups stay put.");
+      await api.patchDatabase(db.id, { status: next });
+      apiCache.invalidate("databases");
+      apiCache.invalidate(`database:${db.id}`);
       ctx.rerender();
     } catch (error) { toast(errText(error), "error"); busyButton(pauseBtn, false); }
   });
@@ -315,11 +319,7 @@ function settingsTab(db: Database, ctx: Ctx): HTMLElement {
 
 export function databaseScreen(ctx: Ctx, id: string): HTMLElement {
   const root = h("div", {}, spinner("Loading database…"));
-  void (async () => {
-    try {
-      const [db, backupsResult, policy] = await Promise.all([
-        api.database(id), api.backups(id), api.policy(id),
-      ]);
+  const render = ([db, backupsResult, policy]: [Database, { backups: Backup[] }, Policy]) => {
       const backupBtn = h("button", { class: "btn btn-primary", type: "button" }, "Back up now") as HTMLButtonElement;
       backupBtn.addEventListener("click", async () => {
         busyButton(backupBtn, true, "Queueing…");
@@ -375,7 +375,10 @@ export function databaseScreen(ctx: Ctx, id: string): HTMLElement {
         summary, tabBar, tabBody,
       );
       renderTab("Backups");
-    } catch (error) {
+  };
+  void swr(`database:${id}`,
+    () => Promise.all([api.database(id), api.backups(id), api.policy(id)]),
+    render).catch((error: unknown) => {
       if (error instanceof ApiError && error.status === 401) { ctx.setMe(null); navigate("#/login"); return; }
       if (error instanceof ApiError && error.status === 404) {
         root.replaceChildren(emptyState("Database not found",
@@ -384,7 +387,6 @@ export function databaseScreen(ctx: Ctx, id: string): HTMLElement {
         return;
       }
       root.replaceChildren(errorState(errText(error), ctx.rerender));
-    }
-  })();
+    });
   return root;
 }

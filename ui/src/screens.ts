@@ -2,6 +2,7 @@ import { api, ApiError, type Database, type Me, type StorageTarget, type TestCon
 import { announce, busyButton, emptyState, errorState, field, h, healthBadge, mark, textInput, toast } from "./dom.ts";
 import { absoluteTime, formatBytes, formatDuration, formatInterval, relativeTime } from "./format.ts";
 import { navigate } from "./router.ts";
+import { apiCache, swr } from "./cache.ts";
 
 export interface Ctx { me: Me; setMe: (me: Me | null) => void; rerender: () => void }
 
@@ -11,82 +12,197 @@ function errText(error: unknown): string {
 
 /* ---------------- login ---------------- */
 
+import {
+  CODE_LENGTH, RESEND_COOLDOWN_SECONDS, applyBackspace, applyDigit, applyPaste,
+  codeValue, emptyCode, isCompleteCode, resendRemainingSeconds, type CodeState,
+} from "./auth-code.ts";
+
+/**
+ * Simple auth (v3): one centered email form. Requesting a code opens a
+ * pop-up with six digit boxes that auto-submits the moment the code is
+ * complete — typed or pasted. Wrong code shakes inline, modal stays open.
+ */
 export function loginScreen(ctx: { setMe: (me: Me) => void }): HTMLElement {
-  const email = textInput({ id: "email", type: "email", autocomplete: "email", placeholder: "you@company.com", required: true });
-  const code = textInput({ id: "code", class: "input code-input", inputmode: "numeric", autocomplete: "one-time-code",
-    pattern: "[0-9]{6}", maxlength: 6, placeholder: "000000", "aria-label": "6-digit sign-in code" });
+  const email = textInput({ id: "email", type: "email", autocomplete: "email",
+    placeholder: "you@company.com", required: true, autofocus: true });
   const errorBox = h("div", {});
-  const emailForm = h("form", { novalidate: true });
-  const codeForm = h("form", { novalidate: true, hidden: true });
-  const sendBtn = h("button", { class: "btn btn-primary", type: "submit", style: "width:100%" }, "Email me a code") as HTMLButtonElement;
-  const verifyBtn = h("button", { class: "btn btn-primary", type: "submit", style: "width:100%" }, "Sign in") as HTMLButtonElement;
-  const backBtn = h("button", { class: "btn btn-ghost", type: "button", style: "width:100%;margin-top:10px" }, "Use a different email");
-  const sentNote = h("p", { class: "field-help", role: "status" });
+  const sendBtn = h("button", { class: "btn btn-primary btn-block", type: "submit" },
+    "Email me a code") as HTMLButtonElement;
+  const form = h("form", { novalidate: true },
+    field("Email", email, "No password. We email you a 6-digit code; first sign-in creates your workspace."),
+    errorBox, sendBtn);
 
-  const showError = (message: string) => {
+  const showError = (message: string) =>
     errorBox.replaceChildren(h("div", { class: "notice notice-bad", role: "alert" }, h("p", {}, message)));
-  };
 
-  emailForm.append(
-    field("Email", email, "No password. We email a 6-digit code; first sign-in creates your workspace."),
-    sendBtn,
-  );
-  codeForm.append(sentNote, field("Sign-in code", code, "Expires in 10 minutes. Check spam if it is slow."), verifyBtn, backBtn);
+  function openCodeModal(address: string, sentMessage: string): void {
+    let state: CodeState = emptyCode();
+    let submitting = false;
+    let sentAt = Date.now();
+    let timer: number | undefined;
 
-  emailForm.addEventListener("submit", async (event) => {
+    const boxes: HTMLInputElement[] = [];
+    const codeError = h("p", { class: "code-error", role: "alert" });
+    const status = h("p", { class: "code-status", role: "status" }, sentMessage);
+    const resendBtn = h("button", { class: "btn-link", type: "button" }, "Resend code") as HTMLButtonElement;
+    const changeBtn = h("button", { class: "btn-link", type: "button" }, "Use a different email");
+    const dialog = h("dialog", { class: "dialog code-dialog", "aria-label": "Enter sign-in code" }) as HTMLDialogElement;
+
+    const syncBoxes = () => boxes.forEach((box, i) => { box.value = state[i] ?? ""; });
+
+    const close = () => {
+      window.clearInterval(timer);
+      dialog.close();
+      dialog.remove();
+      sendBtn.focus();
+    };
+
+    const tickResend = () => {
+      const left = resendRemainingSeconds(sentAt, Date.now());
+      resendBtn.disabled = left > 0;
+      resendBtn.textContent = left > 0 ? `Resend code in ${left}s` : "Resend code";
+      if (left === 0) window.clearInterval(timer);
+    };
+    const startCooldown = () => {
+      sentAt = Date.now();
+      window.clearInterval(timer);
+      tickResend();
+      timer = window.setInterval(tickResend, 500);
+    };
+
+    const submit = async () => {
+      if (submitting || !isCompleteCode(state)) return;
+      submitting = true;
+      codeError.textContent = "";
+      status.textContent = "Checking your code…";
+      dialog.setAttribute("aria-busy", "true");
+      boxes.forEach((box) => { box.disabled = true; });
+      try {
+        const me = await api.verifyCode(address, codeValue(state));
+        window.clearInterval(timer);
+        dialog.close();
+        dialog.remove();
+        ctx.setMe(me);
+        navigate("#/");
+      } catch (error) {
+        submitting = false;
+        dialog.removeAttribute("aria-busy");
+        boxes.forEach((box) => { box.disabled = false; });
+        state = emptyCode();
+        syncBoxes();
+        status.textContent = "";
+        codeError.textContent = errText(error);
+        dialog.classList.remove("shake");
+        void dialog.offsetWidth; // restart the shake animation
+        dialog.classList.add("shake");
+        boxes[0]?.focus();
+      }
+    };
+
+    for (let i = 0; i < CODE_LENGTH; i += 1) {
+      const box = h("input", {
+        class: "code-box", type: "text", inputmode: "numeric", pattern: "[0-9]*",
+        maxlength: 1, autocomplete: i === 0 ? "one-time-code" : "off",
+        "aria-label": `Digit ${i + 1} of ${CODE_LENGTH}`,
+      }) as HTMLInputElement;
+      box.addEventListener("input", () => {
+        const digit = box.value.replace(/\D/g, "").slice(-1);
+        if (!digit) { box.value = state[i] ?? ""; return; }
+        state = applyDigit(state, i, digit);
+        syncBoxes();
+        codeError.textContent = "";
+        if (isCompleteCode(state)) void submit();
+        else boxes[Math.min(i + 1, CODE_LENGTH - 1)]?.focus();
+      });
+      box.addEventListener("keydown", (event) => {
+        if (event.key === "Backspace") {
+          event.preventDefault();
+          const hadDigit = Boolean(state[i]);
+          state = applyBackspace(state, i);
+          syncBoxes();
+          if (!hadDigit && i > 0) boxes[i - 1]?.focus();
+        } else if (event.key === "ArrowLeft" && i > 0) boxes[i - 1]?.focus();
+        else if (event.key === "ArrowRight" && i < CODE_LENGTH - 1) boxes[i + 1]?.focus();
+      });
+      box.addEventListener("paste", (event) => {
+        event.preventDefault();
+        state = applyPaste(state, i, event.clipboardData?.getData("text") ?? "");
+        syncBoxes();
+        codeError.textContent = "";
+        if (isCompleteCode(state)) void submit();
+        else boxes[Math.min(state.findIndex((d) => !d), CODE_LENGTH - 1)]?.focus();
+      });
+      box.addEventListener("focus", () => box.select());
+      boxes.push(box);
+    }
+
+    resendBtn.addEventListener("click", async () => {
+      if (resendRemainingSeconds(sentAt, Date.now()) > 0) return;
+      resendBtn.disabled = true;
+      try {
+        const result = await api.requestCode(address);
+        status.textContent = result.message;
+        codeError.textContent = "";
+        state = emptyCode();
+        syncBoxes();
+        boxes[0]?.focus();
+      } catch (error) {
+        codeError.textContent = errText(error);
+      } finally {
+        startCooldown();
+      }
+    });
+    changeBtn.addEventListener("click", () => { close(); email.focus(); email.select(); });
+    dialog.addEventListener("click", (event) => { if (event.target === dialog) close(); });
+    dialog.addEventListener("cancel", () => { window.clearInterval(timer); sendBtn.focus(); });
+
+    const closeBtn = h("button", { class: "dialog-x", type: "button", "aria-label": "Close" }, "×");
+    closeBtn.addEventListener("click", close);
+    dialog.append(
+      closeBtn,
+      h("div", { class: "code-modal" },
+        mark(36),
+        h("h2", {}, "Check your email"),
+        h("p", { class: "sub" },
+          "We sent a 6-digit code to ", h("b", {}, address),
+          ". Enter it below — it submits itself when complete."),
+        h("div", { class: "code-boxes", role: "group", "aria-label": "6-digit sign-in code" }, ...boxes),
+        codeError, status,
+        h("div", { class: "code-actions" }, resendBtn, changeBtn),
+        h("p", { class: "code-foot" }, `Code expires in 10 minutes. Resend unlocks after ${RESEND_COOLDOWN_SECONDS} seconds.`),
+      ),
+    );
+    document.body.append(dialog);
+    dialog.showModal();
+    startCooldown();
+    boxes[0]?.focus();
+  }
+
+  form.addEventListener("submit", async (event) => {
     event.preventDefault();
     errorBox.replaceChildren();
-    if (!email.value.includes("@")) { showError("Enter the email you want to sign in with."); email.focus(); return; }
+    const address = email.value.trim();
+    if (!address.includes("@")) { showError("Enter the email you want to sign in with."); email.focus(); return; }
     busyButton(sendBtn, true, "Sending…");
     try {
-      const result = await api.requestCode(email.value.trim());
-      sentNote.textContent = result.message;
-      emailForm.hidden = true;
-      codeForm.hidden = false;
-      code.focus();
+      const result = await api.requestCode(address);
+      openCodeModal(address, result.message);
     } catch (error) { showError(errText(error)); }
     finally { busyButton(sendBtn, false); }
   });
 
-  codeForm.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    errorBox.replaceChildren();
-    if (!/^\d{6}$/.test(code.value.trim())) { showError("Enter the 6-digit code from your email."); code.focus(); return; }
-    busyButton(verifyBtn, true, "Checking…");
-    try {
-      const me = await api.verifyCode(email.value.trim(), code.value.trim());
-      ctx.setMe(me);
-      navigate("#/");
-    } catch (error) { showError(errText(error)); code.select(); }
-    finally { busyButton(verifyBtn, false); }
-  });
-
-  backBtn.addEventListener("click", () => {
-    codeForm.hidden = true; emailForm.hidden = false; code.value = ""; email.focus();
-  });
-
-  const hero = h("section", { class: "login-hero" },
-    h("div", { class: "rings-bg", "aria-hidden": "true" }, mark(720)),
-    h("a", { class: "brand", href: "#/login", "aria-label": "Sintry home" }, mark(30), h("span", {}, "sintry")),
-    h("h1", {}, "Backups you can ", h("span", { class: "accent" }, "prove"), ", not just promise."),
-    h("p", {}, "Sintry backs up your Postgres on a schedule, encrypts every copy into storage you control, and restores each backup into a scratch database to prove it works. Healthy means verified — never assumed."),
-    h("div", { class: "login-proof" },
-      h("div", {}, h("b", {}, "every backup"), h("span", {}, "restore-tested")),
-      h("div", {}, h("b", {}, "your bucket"), h("span", {}, "or Sintry-managed")),
-      h("div", {}, h("b", {}, "AES-256-GCM"), h("span", {}, "encrypted copies")),
+  return h("main", { class: "auth-wrap" },
+    h("div", { class: "auth-card" },
+      h("a", { class: "brand auth-brand", href: "#/login", "aria-label": "Sintry home" },
+        mark(30), h("span", {}, "sintry")),
+      h("h1", {}, "Sign in to Sintry"),
+      h("p", { class: "sub" }, "Verified Postgres backups, in storage you control."),
+      form,
+      h("p", { class: "auth-foot" },
+        "Connection strings are envelope-encrypted and never shown again after you save them."),
     ),
+    h("p", { class: "auth-tagline" }, "Healthy means restore-tested — never assumed."),
   );
-
-  const side = h("section", { class: "login-side" },
-    h("div", { class: "login-card" },
-      mark(40),
-      h("h2", {}, "Sign in to Sintry"),
-      h("p", { class: "sub" }, "Watch every database. Know every copy restores."),
-      errorBox, emailForm, codeForm,
-      h("p", { class: "login-foot" }, "Connection strings are envelope-encrypted and never shown again after you save them."),
-    ),
-  );
-  return h("div", { class: "login-wrap" }, hero, side);
 }
 
 /* ---------------- overview ---------------- */
@@ -137,10 +253,11 @@ function attentionQueue(databases: Database[], rerender: () => void): HTMLElemen
     const backupBtn = h("button", { class: "btn btn-ghost btn-small", type: "button" }, "Back up now") as HTMLButtonElement;
     backupBtn.addEventListener("click", async () => {
       busyButton(backupBtn, true, "Queueing…");
+      toast(`Backup queued for ${db.name}. Verification follows automatically.`);
       try {
         await api.backupNow(db.id);
-        toast(`Backup queued for ${db.name}. Verification follows automatically.`);
-        rerender();
+        apiCache.invalidate("databases");
+        window.setTimeout(rerender, 2500);
       } catch (error) { toast(errText(error), "error"); busyButton(backupBtn, false); }
     });
     const reason = db.health === "failing"
@@ -168,9 +285,7 @@ export function overviewScreen(ctx: Ctx): HTMLElement {
     h("div", { class: "skeleton-row" }), h("div", { class: "skeleton-row" }), h("div", { class: "skeleton-row" }));
   root.append(h("div", { class: "page-head" }, h("div", {}, h("p", { class: "eyebrow" }, "Watch floor"))), skeleton);
 
-  void (async () => {
-    try {
-      const { databases } = await api.databases();
+  const render = (databases: Database[]) => {
       const connectBtn = h("a", { class: "btn btn-primary", href: "#/connect" }, "Connect database");
       const head = h("div", { class: "page-head" }, verdict(databases), connectBtn);
       const parts: HTMLElement[] = [head];
@@ -219,11 +334,12 @@ export function overviewScreen(ctx: Ctx): HTMLElement {
       }
       root.replaceChildren(...parts);
       announce(`${databases.length} databases loaded.`);
-    } catch (error) {
+  };
+  void swr("databases", () => api.databases().then((r) => r.databases), render)
+    .catch((error: unknown) => {
       if (error instanceof ApiError && error.status === 401) { ctx.setMe(null); navigate("#/login"); return; }
       root.replaceChildren(errorState(errText(error), ctx.rerender));
-    }
-  })();
+    });
   return root;
 }
 
