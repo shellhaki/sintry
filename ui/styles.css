@@ -715,3 +715,26 @@ pre.code{background:var(--input);border:1px solid var(--line);border-radius:var(
   .ledger tbody tr{border-radius:8px}
   .lp-hero{padding:150px 20px 76px}
 }
+
+/* v7 measured refinements: Neon landing metrics + Supabase density */
+.lp-nav-wrap{inset:0 0 auto;padding:0}
+.lp-nav{max-width:none;height:64px;border-radius:0;border:none;border-bottom:1px solid rgba(23,34,15,.14);
+  padding:0 32px;background:rgba(243,240,220,.82)}
+.lp-nav-link{font-size:15px;padding:8px 14px;border-radius:999px}
+.lp-nav-cta{border-radius:999px;padding:9px 20px;min-height:36px}
+.lp-hero{padding:168px 32px 104px;text-align:left}
+.lp-hero-inner{max-width:1180px;align-items:flex-start;margin:0 auto}
+.lp-headline{font-size:clamp(44px,5.6vw,68px);font-weight:560;line-height:1.08;letter-spacing:-.026em;max-width:920px}
+.lp-sub{font-size:17px;max-width:620px}
+.lp-hero-actions{justify-content:flex-start}
+.lp-cta{border-radius:999px;min-height:44px;padding:12px 24px;font-size:15px}
+.lp-section{padding:112px 24px 8px}
+.lp-h2{font-size:clamp(32px,4vw,44px);font-weight:580}
+.lp-final .lp-cta{border-radius:999px}
+.sidebar{width:256px}
+.side-item{min-height:30px;font-size:13.5px}
+.workspace-avatar{width:32px;height:32px}
+@media (max-width:620px){
+  .lp-hero{padding:132px 20px 80px}
+  .lp-nav{padding:0 16px;height:58px}
+}
