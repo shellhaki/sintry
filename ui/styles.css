@@ -603,3 +603,5 @@ pre.code{background:var(--input);border:1px solid var(--line);border-radius:var(
   .lp-final{padding:110px 20px 104px}
   .lp-proof-row{padding:16px 18px}
 }
+
+.lp-proof-check .icon{stroke-width:2.8}
