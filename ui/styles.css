@@ -1426,3 +1426,9 @@ select.toolbar-select{width:auto;flex:none}
   .top-actions{gap:8px}
   .toast{right:12px;left:12px;max-width:none}
 }
+@media (max-width:860px){
+  .top-search{padding:0 10px}
+  .org-switch{padding:5px 4px;gap:6px}
+  .org-name{max-width:84px}
+  .crumb-sep{display:none}
+}
