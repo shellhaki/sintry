@@ -285,14 +285,8 @@ export function settingsScreen(ctx: Ctx): HTMLElement {
             help ? h("p", { class: "pref-help" }, help) : null),
           h("div", { class: "pref-control" }, control));
       const emailInput = textInput({ id: "pref-email", value: ctx.me.user.email, disabled: true });
-      const usernameInput = textInput({ id: "pref-username",
-        value: ctx.me.user.email.split("@")[0] ?? "", disabled: true });
       const roleInput = textInput({ id: "pref-role", value: ctx.me.user.role, disabled: true });
 
-      const inviteBtn = h("button", { class: "btn btn-primary", type: "button" },
-        icon("users", 15), "Invite members");
-      inviteBtn.addEventListener("click", () =>
-        toast("Workspace invites are not open yet — you are the only member.", "error"));
 
       root.replaceChildren(
         h("div", { class: "prefs" },
@@ -302,40 +296,12 @@ export function settingsScreen(ctx: Ctx): HTMLElement {
           h("h2", { class: "prefs-h2" }, "Profile information"),
           h("div", { class: "pref-card" },
             prefRow("Primary email", "Used for account notifications", emailInput),
-            prefRow("Username", "Display name used across dashboard", usernameInput),
             prefRow("Role", null, roleInput),
             prefRow("Workspace name", "Shown in the workspace switcher",
               (() => { const b = h("button", { class: "btn btn-ghost btn-small", type: "button" },
                   ctx.me.org.name, " · Rename");
                 b.addEventListener("click", () => openOrgRename(b)); return b; })()),
           ),
-          h("h2", { class: "prefs-h2", id: "members" }, "Members and invitations"),
-          h("div", { class: "toolbar" },
-            h("select", { class: "input toolbar-select", "aria-label": "MFA status" },
-              h("option", {}, "MFA status")),
-            h("select", { class: "input toolbar-select", "aria-label": "Roles" },
-              h("option", {}, "Roles"), h("option", {}, ctx.me.user.role)),
-            h("div", { class: "toolbar-right" },
-              h("a", { class: "btn btn-ghost", href: "#/welcome" }, icon("book", 15), "Docs"),
-              inviteBtn)),
-          h("div", { class: "ledger" },
-            h("table", {},
-              h("caption", { class: "sr-only" }, "Workspace members" ),
-              h("thead", {}, h("tr", {},
-                h("th", { scope: "col" }, "Member"),
-                h("th", { scope: "col" }, "MFA"),
-                h("th", { scope: "col" }, "Role"),
-                h("th", { scope: "col", class: "num" }, ""))),
-              h("tbody", {}, h("tr", {},
-                h("td", { class: "cell-main" },
-                  h("span", { class: "member-email" }, ctx.me.user.email),
-                  h("span", { class: "you-badge" }, "YOU")),
-                h("td", { "data-label": "MFA" }, h("span", { class: "muted" }, "×")),
-                h("td", { "data-label": "Role" },
-                  ctx.me.user.role.charAt(0).toUpperCase() + ctx.me.user.role.slice(1)),
-                h("td", { class: "num" },
-                  h("button", { class: "btn btn-ghost btn-small", type: "button", disabled: true,
-                    title: "The workspace owner cannot leave" }, "Leave team")))))),
           h("h2", { class: "prefs-h2", id: "connections" }, "Connections"),
           h("p", { class: "page-sub" }, "Connect Sintry alerts with other services."),
           h("div", { class: "panel", style: "margin-top:16px" },
@@ -357,8 +323,7 @@ export function settingsScreen(ctx: Ctx): HTMLElement {
             : emptyState("Nothing audited yet",
                 "Connecting a database, downloading a backup, and requesting a restore all land here."),
           h("dl", { class: "kv", style: "margin-top:28px" },
-            h("dt", {}, "Workspace ID"), h("dd", { class: "mono" }, ctx.me.org.id),
-            h("dt", {}, "Plan"), h("dd", {}, ctx.me.org.plan)),
+            h("dt", {}, "Workspace ID"), h("dd", { class: "mono" }, ctx.me.org.id)),
         ),
       );
   };

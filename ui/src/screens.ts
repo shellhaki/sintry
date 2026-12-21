@@ -194,7 +194,7 @@ export function loginScreen(ctx: { setMe: (me: Me) => void }): HTMLElement {
 
   return h("main", { class: "auth-wrap" },
     h("div", { class: "auth-card" },
-      h("a", { class: "brand auth-brand", href: "#/login", "aria-label": "Sintry home" },
+      h("a", { class: "brand auth-brand", href: "#/welcome", "aria-label": "Sintry home" },
         mark(30), h("span", {}, "sintry")),
       h("h1", {}, "Sign in to Sintry"),
       h("p", { class: "sub" }, "Verified Postgres backups, in storage you control."),
@@ -409,7 +409,6 @@ export function databasesScreen(ctx: Ctx): HTMLElement {
     const verified = databases.filter((d) => d.health === "healthy").length;
     const attention = databases.filter((d) => d.health === "failing" || d.health === "degraded").length;
     const totalSize = databases.reduce((sum, d) => sum + (d.sizeBytes ?? 0), 0);
-    const plan = ctx.me.org.plan || "free";
     const usageRow = (label: string, value: string) => h("div", { class: "usage-row" },
       h("span", { class: "usage-dot", "aria-hidden": "true" }),
       h("span", { class: "usage-label" }, label),
@@ -425,12 +424,11 @@ export function databasesScreen(ctx: Ctx): HTMLElement {
           gridBtn, listBtn,
           connectButton(ctx))),
       body,
-      h("section", { class: "usage", "aria-label": "Plan usage" },
+      h("section", { class: "usage", "aria-label": "Usage" },
         h("div", { class: "usage-head" },
           h("div", {},
-            h("h2", { class: "usage-title" }, `${plan.charAt(0).toUpperCase()}${plan.slice(1)} plan usage`),
-            h("p", { class: "usage-sub" }, "Current billing cycle")),
-          h("a", { class: "btn btn-ghost btn-small", href: "#/settings" }, "Upgrade to Pro")),
+            h("h2", { class: "usage-title" }, "Usage"),
+            h("p", { class: "usage-sub" }, "Across all watched databases"))),
         usageRow("Backup storage", formatBytes(totalSize)),
         usageRow("Databases watched", String(databases.length)),
         usageRow("Verified databases", `${verified} / ${databases.length}`),

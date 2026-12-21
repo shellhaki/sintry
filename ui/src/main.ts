@@ -100,15 +100,11 @@ function avatarMenu(initial: string, doLogout: () => Promise<void>): HTMLElement
       h("p", { class: "menu-name" }, name),
       h("p", { class: "menu-email" }, me?.user.email ?? "")),
     h("div", { class: "menu-group" },
-      item("Account", "users", "#/settings"),
-      item("Feature previews", "shield", "#/welcome"),
-      item("Changelog", "book", "#/welcome")),
+      item("Account", "users", "#/settings")),
     h("div", { class: "menu-group" },
       h("div", { class: "menu-tz" },
         h("div", {}, h("p", { class: "menu-tz-title" }, "Timezone"),
-          h("p", { class: "menu-tz-value" }, `Auto (${tz})`)),
-        icon("chevron", 16)),
-      h("a", { class: "btn btn-primary menu-upgrade", href: "#/settings" }, "Upgrade to Pro")),
+          h("p", { class: "menu-tz-value" }, `Auto (${tz})`)))),
     h("div", { class: "menu-group menu-group-last" }, signOut),
   );
   menu.style.display = "none";
@@ -139,7 +135,6 @@ function shell(route: Route, content: HTMLElement): HTMLElement {
   logout.addEventListener("click", () => void doLogout());
   const orgInitial = (me?.org.name ?? "S").trim().charAt(0).toUpperCase() || "S";
   const userInitial = (me?.user.email ?? "S").trim().charAt(0).toUpperCase() || "S";
-  const plan = (me?.org.plan ?? "free").toUpperCase();
 
   // Icon rail (Studio NavigationBar): product areas, tooltips, account at foot.
   const rail = h("nav", { class: "rail", "aria-label": "Primary" },
@@ -157,8 +152,7 @@ function shell(route: Route, content: HTMLElement): HTMLElement {
       logout),
   );
 
-  // Top bar (Studio header): logo / workspace switcher + plan badge left;
-  // Feedback, Search ⌘K, help, avatar right.
+  // Top bar (Studio header): logo / workspace left; Search ⌘K, avatar right.
   const searchBtn = h("button", { class: "top-search", type: "button", "aria-label": "Search (Command K)" },
     icon("search", 14), h("span", {}, "Search..."),
     h("span", { class: "kbd-row" }, h("kbd", { class: "kbd" }, "⌘K")));
@@ -168,14 +162,9 @@ function shell(route: Route, content: HTMLElement): HTMLElement {
     h("span", { class: "crumb-sep", "aria-hidden": "true" }, "/"),
     h("a", { class: "org-switch", href: "#/settings", title: "Workspace settings" },
       h("span", { class: "org-avatar", "aria-hidden": "true" }, orgInitial),
-      h("span", { class: "org-name" }, me?.org.name ?? "Sintry"),
-      h("span", { class: "plan-badge" }, plan),
-      icon("chevrons", 14)),
+      h("span", { class: "org-name" }, me?.org.name ?? "Sintry")),
     h("div", { class: "top-actions" },
-      h("a", { class: "top-link", href: "#/welcome" }, "Feedback"),
       searchBtn,
-      h("a", { class: "icon-btn", href: "#/alerts", "aria-label": "Help and alerts" },
-        h("span", { class: "help-mark", "aria-hidden": "true" }, "?")),
       avatarMenu(userInitial, doLogout),
     ),
   );
@@ -192,22 +181,7 @@ function shell(route: Route, content: HTMLElement): HTMLElement {
     h("div", { class: "shell-body" }, rail,
       side,
       h("div", { class: "shell-main" }, main)),
-    mobileNav, noticeCard());
-}
-
-function noticeCard(): HTMLElement {
-  const card = h("aside", { class: "notice-card", "aria-label": "Notice" },
-    h("div", { class: "notice-card-head" },
-      h("span", { class: "notice-badge" }, "NOTICE"),
-      (() => { const x = h("button", { class: "icon-btn", type: "button", "aria-label": "Dismiss notice" }, icon("x", 14));
-        x.addEventListener("click", () => { sessionStorage.setItem("sintry-notice", "1"); card.remove(); });
-        return x; })()),
-    h("p", { class: "notice-card-title" }, "Healthy means restore-tested"),
-    h("p", { class: "notice-card-body" },
-      "A database only counts as verified when its latest backup restored cleanly in a scratch database."),
-    h("a", { class: "btn btn-ghost btn-small", href: "#/welcome" }, "Learn more"));
-  if (sessionStorage.getItem("sintry-notice")) card.style.display = "none";
-  return card;
+    mobileNav);
 }
 
 const NAV_GROUPS_KEY = "sintry-nav-groups";
@@ -282,8 +256,6 @@ function secondarySidebar(route: Route): HTMLElement {
     ]),
     group("workspace", "Workspace", [
       item("#/settings", "Settings", "settings", route.name === "settings"),
-      item("#/settings", "Members", "users", false),
-      item("#/settings", "Audit log", "book", false),
       item("#/welcome", "Landing page", "home", false),
     ]),
     group("databases", "Your databases", [search, list]),

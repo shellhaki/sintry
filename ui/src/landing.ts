@@ -235,7 +235,7 @@ function codeWindow(): HTMLElement {
     return btn;
   });
   draw(0);
-  const docs = h("button", { type: "button", class: "sb-docs-pill" }, "Read the setup guide", icon("arrow", 13));
+  const docs = h("button", { type: "button", class: "sb-docs-pill" }, "See provider examples", icon("arrow", 13));
   docs.addEventListener("click", scrollToId("examples"));
   return h("div", { class: "sb-code-window" },
     h("div", { class: "sb-code-tabs", role: "tablist", "aria-label": "Provider connection examples" }, ...buttons),
@@ -358,25 +358,12 @@ export function landingScreen({ signedIn = false, onConnect }: { signedIn?: bool
   ];
 
   const footerCols: Array<[string, Array<[string, string]>]> = [
-    ["Product", [["Verification", "product"], ["Encryption", "product"], ["Alerts", "product"], ["Retention", "product"], ["Pricing", "cta"]]],
+    ["Product", [["Verification", "product"], ["Encryption", "product"], ["Alerts", "product"], ["Retention", "product"]]],
     ["Solutions", [["Neon", "examples"], ["Supabase", "examples"], ["Railway", "examples"], ["Any Postgres", "examples"], ["Agencies", "stories"]]],
-    ["Resources", [["Setup guides", "examples"], ["Use cases", "stories"], ["Principles", "community"], ["FAQ", "faq"], ["Open source", "opensource"]]],
-    ["Developers", [["Connection examples", "code"], ["Webhooks", "product"], ["GitHub", "opensource"], ["Dashboard", "showcase"]]],
-    ["Community", [["GitHub issues", "opensource"], ["Principles", "community"], ["Changelog", "opensource"]]],
-    ["Company", [["About", "opensource"], ["Security", "security"], ["Sign in", "cta"], ["Connect a database", "cta"]]],
+    ["Resources", [["Setup examples", "examples"], ["Use cases", "stories"], ["Principles", "community"], ["FAQ", "faq"], ["Open source", "opensource"]]],
+    ["Developers", [["Connection examples", "code"], ["Webhooks", "product"], ["Dashboard", "showcase"]]],
+    ["Company", [["Security", "security"], ["Sign in", "cta"], ["Connect a database", "cta"]]],
   ];
-
-  const newsletterMsg = h("p", { class: "sb-news-msg", role: "status" });
-  const newsletter = h("form", { class: "sb-news" },
-    h("label", { class: "sr-only", for: "sb-news-email" }, "Email for Sintry updates"),
-    h("input", { id: "sb-news-email", type: "email", placeholder: "you@company.com",
-      autocomplete: "email" }),
-    h("button", { type: "submit", class: "sb-btn sb-btn-primary sb-btn-nav" }, "Subscribe"));
-  newsletter.addEventListener("submit", (event) => {
-    event.preventDefault();
-    newsletterMsg.textContent =
-      "No newsletter yet — follow along on GitHub instead. We would rather prove backups than send mail.";
-  });
 
   const announce = h("button", { class: "sb-announce-link", type: "button" },
     "Every backup is restore-tested before it counts. ",
@@ -394,9 +381,8 @@ export function landingScreen({ signedIn = false, onConnect }: { signedIn?: bool
         h("div", { class: "sb-nav-links" },
           navLink("Product", "product"),
           navLink("Developers", "code"),
-          navLink("Pricing", "cta"),
-          navLink("Docs", "examples"),
-          navLink("Blog", "community")),
+          navLink("Examples", "examples"),
+          navLink("FAQ", "faq")),
         h("div", { class: "sb-nav-actions" },
           h("a", { class: "sb-github", href: REPO, target: "_blank", rel: "noreferrer",
             "aria-label": "Sintry on GitHub" }, icon("code", 16), h("span", {}, "GitHub")),
@@ -490,9 +476,7 @@ export function landingScreen({ signedIn = false, onConnect }: { signedIn?: bool
                 style: `--d:${i * 70}ms` },
                 h("span", { class: "sb-tag" }, tag),
                 h("h3", {}, title),
-                h("p", {}, body),
-                h("button", { class: "sb-text-link", type: "button",
-                  "aria-label": `Open the ${tag}` }, "Read the guide", icon("arrow", 13))))))),
+                h("p", {}, body)))))),
 
       /* use cases (honest stories slot) */
       h("section", { class: "sb-section", id: "stories" },
@@ -582,9 +566,7 @@ export function landingScreen({ signedIn = false, onConnect }: { signedIn?: bool
             h("p", {}, "Verified Postgres backups, in storage you control."),
             h("div", { class: "sb-socials" },
               h("a", { href: REPO, target: "_blank", rel: "noreferrer", "aria-label": "Sintry on GitHub" },
-                icon("code", 17)),
-              h("a", { href: "#/welcome", "aria-label": "Sintry landing" }, icon("globe", 17))),
-            newsletter, newsletterMsg),
+                icon("code", 17)))),
           ...footerCols.map(([title, links]) =>
             h("nav", { class: "sb-footer-col", "aria-label": title },
               h("h3", {}, title),
@@ -594,9 +576,6 @@ export function landingScreen({ signedIn = false, onConnect }: { signedIn?: bool
           h("p", { class: "sb-theme-note" }, icon("check", 14), " Restore-tested, every copy")))),
   );
 
-  // Example guide buttons scroll to the code examples for that stack.
-  root.querySelectorAll<HTMLElement>(".sb-example .sb-text-link")
-    .forEach((btn) => btn.addEventListener("click", scrollToId("code")));
   requestAnimationFrame(() => observe(root));
   return root;
 }
