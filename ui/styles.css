@@ -437,7 +437,6 @@ pre.code{background:var(--input);border:1px solid var(--line);border-radius:var(
   padding:8px 13px;border-radius:9px;transition:color .15s,background .15s}
 .lp-nav-link:hover{color:#fff;background:rgba(255,255,255,.06)}
 .lp-nav-actions{display:flex;align-items:center;gap:16px;margin-left:auto}
-.lp-nav-links + .lp-nav-actions{margin-left:0}
 .lp-login{color:var(--secondary);font-size:14px;font-weight:500}
 .lp-login:hover{color:#fff;text-decoration:none}
 .lp-nav-cta{border-radius:9px;padding:8px 15px}
