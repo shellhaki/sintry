@@ -70,3 +70,16 @@ describe("apiErrorMessage", () => {
     expect(apiErrorMessage(404, { nope: true })).toContain("404");
   });
 });
+
+import { filterPalette } from "../ui/src/palette.ts";
+describe("filterPalette", () => {
+  test("empty query lists all destinations", () => {
+    expect(filterPalette("").length).toBe(5);
+    expect(filterPalette("  ").length).toBe(5);
+  });
+  test("matches label and hint case-insensitively", () => {
+    expect(filterPalette("STOR").map((i) => i.path)).toEqual(["#/storage"]);
+    expect(filterPalette("webhooks").map((i) => i.path)).toEqual(["#/settings"]);
+    expect(filterPalette("nope")).toEqual([]);
+  });
+});

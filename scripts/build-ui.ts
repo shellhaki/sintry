@@ -4,7 +4,7 @@
  * Bun.build bundles ui/src/main.ts; html/css are copied verbatim.
  * Generated files are gitignored; run `bun run build:ui` before deploy.
  */
-import { copyFile, mkdir } from "node:fs/promises";
+import { copyFile, mkdir, readdir } from "node:fs/promises";
 
 await mkdir("public", { recursive: true });
 const result = await Bun.build({
@@ -20,5 +20,9 @@ if (!result.success) {
 }
 await copyFile("ui/index.html", "public/index.html");
 await copyFile("ui/styles.css", "public/styles.css");
+await mkdir("public/fonts", { recursive: true });
+for (const file of await readdir("ui/fonts")) {
+  await copyFile(`ui/fonts/${file}`, `public/fonts/${file}`);
+}
 const bytes = result.outputs.reduce((sum, output) => sum + output.size, 0);
 console.log(`ui built: public/app.js ${(bytes / 1024).toFixed(1)} KiB + index.html + styles.css`);
