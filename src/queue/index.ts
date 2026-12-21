@@ -237,7 +237,7 @@ export async function reclaimStale(
   const cutoff = new Date(now.getTime() - staleAfterMs);
   const rows = await db.query<IdRow>(
     `UPDATE jobs
-        SET status = CASE WHEN attempts >= max_attempts OR $8::boolean
+        SET status = CASE WHEN attempts >= max_attempts
                           THEN 'failed' ELSE 'queued' END,
             run_at = CASE WHEN attempts >= max_attempts
                           THEN run_at ELSE $2::timestamptz END,

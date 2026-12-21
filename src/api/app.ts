@@ -942,7 +942,7 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
          RETURNING id
        )
        INSERT INTO login_codes (id, email, code_hash, expires_at)
-       SELECT $3, $1, $4, $5
+       SELECT $3::uuid, $1::text, $4::text, $5::timestamptz
         WHERE (SELECT count(*) FROM login_codes
                 WHERE email = $1 AND created_at > $6) < $7::int
        RETURNING id`,
