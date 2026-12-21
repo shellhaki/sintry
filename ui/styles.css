@@ -614,11 +614,11 @@ pre.code{background:var(--input);border:1px solid var(--line);border-radius:var(
    #e4f1eb, Inter 400/500 display tracking -0.04em, pill CTAs, sharp
    code, 4-6px radius, no shadows/glass. */
 :root{
-  --bg:#0a0a0a; --sidebar:#111111; --surface:#171717; --raised:#1e1e1e; --overlay:#232323;
-  --input:#141414;
+  --bg:#131413; --sidebar:#131413; --surface:#181a19; --raised:#1e201f; --overlay:#1b1d1c;
+  --input:rgba(0,0,0,.12);
   --hover:rgba(255,255,255,.04); --active:rgba(255,255,255,.07);
-  --line:#242424; --line-strong:#2e2e2e; --line-hover:#3d3d3d;
-  --text:#ededed; --secondary:#a1a1a1; --tertiary:#8f8f8f; --faint:#6e6e6e;
+  --line:rgba(237,239,238,.075); --line-strong:rgba(237,239,238,.135); --line-hover:rgba(237,239,238,.28);
+  --text:#edefee; --secondary:#bcbdbc; --tertiary:#989a99; --faint:#989a99;
   --lime:#00e599; --lime-dim:rgba(0,229,153,.1);
   --radius:6px; --radius-m:8px; --radius-l:12px;
   --shadow:0 0 0 1px rgba(255,255,255,.03),0 16px 48px rgba(0,0,0,.55);
@@ -639,7 +639,7 @@ body{background:var(--bg);letter-spacing:-.01em}
 .sidebar{top:0;height:100vh;width:256px;border:none;border-right:1px solid var(--line);
   border-radius:0;background:var(--sidebar);box-shadow:none;padding:12px 10px 14px}
 .shell-main{border:none;border-radius:0;box-shadow:none;min-height:100vh;background:var(--bg)}
-.topbar{height:48px;padding:0 24px;background:rgba(10,10,10,.88);border-bottom:1px solid var(--line)}
+.topbar{height:48px;padding:0 16px;background:var(--bg);border-bottom:1px solid var(--line)}
 .main{max-width:1200px;padding:28px 32px 88px}
 .side-brand{padding:4px 8px 12px}
 .brand{font-size:15px;font-weight:600}
@@ -651,25 +651,25 @@ body{background:var(--bg);letter-spacing:-.01em}
 .palette-trigger{min-height:32px;font-size:13px}
 .side-section{font-size:11px;letter-spacing:.04em;text-transform:none;font-weight:500;
   color:var(--faint);padding:14px 9px 5px}
-.side-item{border-radius:6px;min-height:30px;padding:5px 9px;font-size:13.5px;gap:9px;font-weight:450}
+.side-item{border-radius:8px;min-height:28px;padding:4px 9px;font-size:13px;gap:9px;font-weight:450;color:var(--tertiary)}
 .side-item[aria-current="page"]{background:var(--active);box-shadow:none;font-weight:500}
 .side-item[aria-current="page"] .icon{color:#3ecf8e}
-.btn{border-radius:6px;min-height:32px;padding:6px 14px;font-size:13px;font-weight:500;box-shadow:none}
-.btn-primary{background:#3ecf8e;color:#0a0a0a}
-.btn-primary:hover{background:#34b27b}
+.btn{border-radius:8px;min-height:34px;padding:6px 14px;font-size:13px;font-weight:500;box-shadow:0 1px 3px rgba(0,0,0,.2),inset 0 1px 0 rgba(255,255,255,.06)}
+.btn-primary{background:#006338;color:#edefee}
+.btn-primary:hover{background:#076e43}
 .btn-ghost{background:var(--surface);border-color:var(--line-strong);box-shadow:none}
 .btn-ghost:hover{background:var(--raised)}
-.btn-small{min-height:28px;padding:4px 10px;font-size:12.5px}
+.btn-small{min-height:26px;padding:3px 10px;font-size:12px;border-radius:8px}
 .verdict{font-size:clamp(24px,2.8vw,30px);font-weight:600;letter-spacing:-.025em}
 .verdict .accent{color:#3ecf8e}
 .page-title{font-size:20px}
 .section{margin-top:28px}
-.ledger,.attention,.panel,.state,.skeleton{border-radius:8px;background:var(--surface);
+.ledger,.attention,.panel,.state,.skeleton{border-radius:10px;background:var(--surface);
   border-color:var(--line);box-shadow:none}
-.ledger th{padding:8px 16px;background:rgba(255,255,255,.02);font-size:11px;
-  letter-spacing:.02em;text-transform:none;font-weight:500;color:var(--tertiary)}
-.ledger td{padding:12px 16px}
-.health,.pill{border-radius:999px;height:20px;padding:0 8px;font-size:11px;font-weight:500}
+.ledger th{height:40px;padding:8px 16px;background:var(--surface);font-family:var(--mono);font-size:12px;
+  letter-spacing:.05em;text-transform:uppercase;font-weight:500;color:var(--tertiary)}
+.ledger td{padding:16px}
+.health,.pill{border-radius:999px;height:auto;padding:3px 7px;font-size:9px;font-weight:500;letter-spacing:.07em;text-transform:uppercase}
 .input,select.input,textarea.input{border-radius:6px;min-height:34px;background:var(--input);
   border-color:var(--line-strong)}
 .notice,pre.code,.check-row,.provider-card{border-radius:8px;background:var(--surface)}
