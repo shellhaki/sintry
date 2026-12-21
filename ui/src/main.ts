@@ -4,6 +4,7 @@ import { filterPalette } from "./palette.ts";
 import { databaseScreen } from "./detail.ts";
 import { connectScreen, loginScreen, overviewScreen, type Ctx } from "./screens.ts";
 import { alertsScreen, settingsScreen, storageScreen } from "./settings.ts";
+import { landingScreen } from "./landing.ts";
 import { navigate, parseRoute, type Route } from "./router.ts";
 import { prefetch } from "./cache.ts";
 
@@ -32,7 +33,7 @@ const NAV: Array<{ path: string; label: string; icon: "database" | "storage" | "
 const CRUMBS: Record<Route["name"], string> = {
   overview: "Databases", connect: "Connect database", database: "Database",
   storage: "Storage", alerts: "Alerts", settings: "Settings",
-  login: "Sign in", "not-found": "Not found",
+  login: "Sign in", landing: "Welcome", "not-found": "Not found",
 };
 
 function openPalette(): void {
@@ -91,7 +92,7 @@ function shell(route: Route, content: HTMLElement): HTMLElement {
     try { await api.logout(); } catch { /* session may already be gone */ }
     me = null;
     toast("Signed out.");
-    navigate("#/login");
+    navigate("#/welcome");
     render();
   });
   const paletteBtn = h("button", { class: "palette-trigger", type: "button",
@@ -172,11 +173,15 @@ function render(): void {
   }
 
   if (!me) {
+    if (route.name === "overview" || route.name === "landing") {
+      root!.replaceChildren(landingScreen());
+      return;
+    }
     if (route.name !== "login") navigate("#/login");
     root!.replaceChildren(loginScreen({ setMe: (next) => { me = next; meChecked = true; } }));
     return;
   }
-  if (route.name === "login") { navigate("#/"); return; }
+  if (route.name === "login" || route.name === "landing") { navigate("#/"); return; }
 
   const content =
     route.name === "overview" ? overviewScreen(ctx)

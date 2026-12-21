@@ -54,6 +54,7 @@ describe("parseRoute", () => {
     expect(parseRoute("#/")).toEqual({ name: "overview" });
     expect(parseRoute("")).toEqual({ name: "overview" });
     expect(parseRoute("#/login")).toEqual({ name: "login" });
+    expect(parseRoute("#/welcome")).toEqual({ name: "landing" });
     expect(parseRoute("#/connect")).toEqual({ name: "connect" });
     expect(parseRoute("#/databases/abc-123")).toEqual({ name: "database", id: "abc-123" });
     expect(parseRoute("#/storage")).toEqual({ name: "storage" });

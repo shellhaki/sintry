@@ -52,12 +52,14 @@ tabular figures in every table.
 | One-color print, stamps, engraving | `brand/logo/symbol-mono-black.svg` or `-white.svg` |
 | Inline in UI at small sizes | `brand/logo/symbol-small.svg` |
 
-## Corners
+## Corners and surfaces (v6)
 
-Product UI corners are fully square — `border-radius: 0` on cards, buttons, inputs, badges,
-dialogs, tables and navigation, after Infisical's Cipher system. Status is a square badge with a
-square dot. The only round thing in the interface is the Sintry eye mark itself; that contrast is
-the point. (Brand assets like the app-icon tile keep their own geometry.)
+Soft, glossy, floating — Raycast's design language adapted to Sintry: near-black canvas,
+rounded panels (10–22px), hairline borders, white primary actions, and lime used as
+atmosphere (diagonal light-bars, glow under the product window) plus the verified signal.
+The landing page leads with the product itself in a floating window; the dashboard uses the
+same floating-panel shell. Copy, mark and visuals are Sintry's own. (Supersedes the v4
+fully-square Cipher direction at Haki's request, 2026-12-21.)
 
 ## Motion
 
