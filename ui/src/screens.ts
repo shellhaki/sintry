@@ -280,6 +280,99 @@ function attentionQueue(databases: Database[], rerender: () => void): HTMLElemen
     h("div", { class: `attention${anyFailing ? " attention-bad" : ""}` }, ...rows));
 }
 
+
+/** Database card kebab: a real dropdown (v17), Supabase menu style.
+ *  Open / Back up now / Pause-Resume / Settings / Delete. Keyboard:
+ *  arrows move, Esc closes and returns focus, outside click closes. */
+function openDbMenu(db: Database, invoker: HTMLButtonElement, ctx: Ctx): void {
+  document.querySelector(".db-menu")?.remove();
+  const paused = db.status === "paused" || db.health === "paused";
+  const items: Array<{ label: string; danger?: boolean; run: () => void }> = [
+    { label: "Open", run: () => navigate(`#/databases/${db.id}`) },
+    { label: "Back up now", run: () => void (async () => {
+        try {
+          await api.backupNow(db.id);
+          toast(`Backup queued for ${db.name}. Verification follows automatically.`);
+          window.setTimeout(ctx.rerender, 2500);
+        } catch (error) { toast(errText(error), "error"); }
+      })() },
+    { label: paused ? "Resume watching" : "Pause watching", run: () => void (async () => {
+        try {
+          await api.patchDatabase(db.id, { status: paused ? "watching" : "paused" });
+          apiCache.invalidate("databases");
+          apiCache.invalidate(`database:${db.id}`);
+          toast(paused ? "Watching resumed." : "Watching paused. Existing backups stay put.");
+          ctx.rerender();
+        } catch (error) { toast(errText(error), "error"); }
+      })() },
+    { label: "Settings", run: () => navigate(`#/databases/${db.id}/settings`) },
+    { label: "Delete", danger: true, run: () => {
+        const typed = textInput({ id: "del-confirm", autocomplete: "off", placeholder: db.name });
+        const confirmBtn = h("button", { class: "btn btn-danger", type: "submit" }, "Delete") as HTMLButtonElement;
+        const cancelBtn = h("button", { class: "btn btn-ghost", type: "button" }, "Cancel");
+        const form = h("form", { novalidate: true },
+          h("p", { class: "muted", style: "margin-bottom:18px" },
+            "Stops watching. Backup files in your bucket are kept."),
+          field(`Type \u201c${db.name}\u201d to confirm`, typed),
+          h("div", { class: "sheet-actions" }, cancelBtn, confirmBtn));
+        const close = openSheet({ title: "Delete database", body: form, variant: "modal", invoker });
+        cancelBtn.addEventListener("click", close);
+        form.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          if (typed.value.trim() !== db.name) { toast("Typed name does not match.", "error"); typed.focus(); return; }
+          busyButton(confirmBtn, true, "Deleting…");
+          try {
+            const result = await api.deleteDatabase(db.id);
+            apiCache.invalidate("databases");
+            close();
+            toast(result.message ?? "Database deleted.");
+            ctx.rerender();
+          } catch (error) { toast(errText(error), "error"); busyButton(confirmBtn, false); }
+        });
+      } },
+  ];
+  const menu = h("div", { class: "db-menu", role: "menu", "aria-label": `Actions for ${db.name}` });
+  const buttons = items.map((item) => {
+    const btn = h("button", {
+      class: `db-menu-item${item.danger ? " db-menu-danger" : ""}`,
+      type: "button", role: "menuitem",
+    }, item.label) as HTMLButtonElement;
+    btn.addEventListener("click", () => { close(); item.run(); });
+    return btn;
+  });
+  // Separator before Delete.
+  menu.append(...buttons.slice(0, 4), h("div", { class: "db-menu-sep", "aria-hidden": "true" }), buttons[4]!);
+  const close = () => {
+    menu.remove();
+    invoker.setAttribute("aria-expanded", "false");
+    document.removeEventListener("click", outside, true);
+    document.removeEventListener("keydown", onKey, true);
+    window.removeEventListener("resize", close);
+    window.removeEventListener("scroll", close, true);
+  };
+  const outside = (e: MouseEvent) => { if (!menu.contains(e.target as Node)) close(); };
+  const onKey = (e: KeyboardEvent) => {
+    const idx = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === "Escape") { e.preventDefault(); close(); invoker.focus(); }
+    else if (e.key === "ArrowDown") { e.preventDefault(); buttons[(idx + 1) % buttons.length]?.focus(); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); buttons[(idx - 1 + buttons.length) % buttons.length]?.focus(); }
+    else if (e.key === "Home") { e.preventDefault(); buttons[0]?.focus(); }
+    else if (e.key === "End") { e.preventDefault(); buttons.at(-1)?.focus(); }
+    else if (e.key === "Tab") close();
+  };
+  document.body.append(menu);
+  const rect = invoker.getBoundingClientRect();
+  const width = 208;
+  menu.style.top = `${Math.min(rect.bottom + 6, window.innerHeight - menu.offsetHeight - 12)}px`;
+  menu.style.left = `${Math.max(12, Math.min(rect.right - width, window.innerWidth - width - 12))}px`;
+  invoker.setAttribute("aria-expanded", "true");
+  document.addEventListener("click", outside, true);
+  document.addEventListener("keydown", onKey, true);
+  window.addEventListener("resize", close);
+  window.addEventListener("scroll", close, true);
+  buttons[0]?.focus();
+}
+
 export function databasesScreen(ctx: Ctx): HTMLElement {
   const root = h("div", {});
   const skeleton = h("div", { class: "skeleton", "aria-busy": "true", "aria-label": "Loading databases" },
@@ -330,16 +423,9 @@ export function databasesScreen(ctx: Ctx): HTMLElement {
 
     const card = (db: Database): HTMLElement => {
       const menuBtn = h("button", { class: "icon-btn db-card-menu", type: "button",
-        "aria-label": `Actions for ${db.name}` }, icon("dots", 16));
-      menuBtn.addEventListener("click", async () => {
-        busyButton(menuBtn as HTMLButtonElement, true, "…");
-        try {
-          await api.backupNow(db.id);
-          toast(`Backup queued for ${db.name}. Verification follows automatically.`);
-          window.setTimeout(ctx.rerender, 2500);
-        } catch (error) { toast(errText(error), "error"); }
-        finally { busyButton(menuBtn as HTMLButtonElement, false); }
-      });
+        "aria-label": `Actions for ${db.name}`, "aria-haspopup": "menu",
+        "aria-expanded": "false" }, icon("dots", 16)) as HTMLButtonElement;
+      menuBtn.addEventListener("click", () => openDbMenu(db, menuBtn, ctx));
       return h("article", { class: "db-card" },
         h("div", { class: "db-card-top" },
           h("div", {},
@@ -366,7 +452,7 @@ export function databasesScreen(ctx: Ctx): HTMLElement {
         body.replaceChildren(emptyState(
           databases.length === 0 ? "Connect your first database" : "No databases match",
           databases.length === 0
-            ? "Paste a connection string from Neon, Supabase, or any Postgres host. Sintry encrypts it, takes a backup now, and verifies the restore before calling anything healthy."
+            ? "Paste a connection string. Sintry encrypts it, takes a backup now, and verifies the restore before calling anything healthy."
             : "Try a different search or status filter.",
           databases.length === 0
             ? connectButton(ctx) : undefined));
@@ -528,7 +614,7 @@ export function overviewScreen(ctx: Ctx): HTMLElement {
             h("h1", { class: "page-title page-title-lg" }, "Overview"),
             h("p", { class: "page-sub" }, "Nothing is being watched yet."))),
         emptyState("Connect your first database",
-          "Paste a connection string from Neon, Supabase, or any Postgres host. Sintry takes a backup immediately and restore-tests it before anything counts as verified.",
+          "Paste a connection string. Sintry takes a backup immediately and restore-tests it before anything counts as verified.",
           connectButton(ctx)));
       return;
     }
@@ -656,27 +742,10 @@ export function overviewScreen(ctx: Ctx): HTMLElement {
 
 /* ---------------- connect ---------------- */
 
-const PROVIDER_HINTS: Record<string, { title: string; body: string; sql: string }> = {
-  neon: {
-    title: "Use the direct host — no -pooler.",
-    body: "Pooled connections can break pg_dump.",
-    sql: "CREATE ROLE sintry_backup LOGIN PASSWORD 'choose-a-strong-password';\nGRANT pg_read_all_data TO sintry_backup;",
-  },
-  supabase: {
-    title: "Direct or session mode (5432), not 6543.",
-    body: "Storage files are not part of a database backup.",
-    sql: "CREATE ROLE sintry_backup LOGIN PASSWORD 'choose-a-strong-password';\nGRANT pg_read_all_data TO sintry_backup;",
-  },
-  generic: {
-    title: "Reachable host, TLS required.",
-    body: "Allowlist Sintry's egress IPs if your provider firewalls by IP.",
-    sql: "CREATE ROLE sintry_backup LOGIN PASSWORD 'choose-a-strong-password';\nGRANT pg_read_all_data TO sintry_backup;",
-  },
-};
-
-/** Connect form shared by the drawer (primary) and #/connect (fallback). */
+/** Connect form shared by the drawer (primary) and #/connect (fallback).
+ *  v17: connection string + essentials only. Provider guidance lives on
+ *  the Integrations page; the host is detected from the string itself. */
 export function connectForm(ctx: Ctx, onDone?: () => void): HTMLElement {
-  let provider: "neon" | "supabase" | "generic" = "neon";
   let tested: TestConnectionResult | null = null;
   let targets: StorageTarget[] = [];
 
@@ -689,35 +758,12 @@ export function connectForm(ctx: Ctx, onDone?: () => void): HTMLElement {
       .map(([value, label]) => h("option", { value: String(value), ...(value === 1440 ? { selected: true } : {}) }, String(label))),
   ) as HTMLSelectElement;
   const storage = h("select", { id: "storage", class: "input" }) as HTMLSelectElement;
-  const hintBox = h("div", {});
   const resultBox = h("div", { "aria-live": "polite" });
   const errorBox = h("div", {});
   const testBtn = h("button", { class: "btn btn-ghost", type: "button" }, "Check connection") as HTMLButtonElement;
   const submitBtn = h("button", { class: "btn btn-primary", type: "submit" }, "Start watching") as HTMLButtonElement;
   const cancelBtn = h("button", { class: "btn btn-ghost", type: "button" }, "Cancel");
   cancelBtn.addEventListener("click", () => { if (onDone) onDone(); else navigate("#/databases"); });
-
-  const renderHint = () => {
-    const hint = PROVIDER_HINTS[provider] ?? PROVIDER_HINTS.generic!;
-    hintBox.replaceChildren(h("div", { class: "connect-hint" },
-      h("p", { class: "connect-hint-title" }, hint.title),
-      h("details", { class: "connect-disclosure" },
-        h("summary", {}, "Need a read-only role?"),
-        h("p", {}, hint.body),
-        h("pre", { class: "code" }, hint.sql))));
-  };
-
-  const providerCards = (["neon", "supabase", "generic"] as const).map((key) => {
-    const labels = { neon: "Neon", supabase: "Supabase", generic: "Other" } as const;
-    const card = h("button", { class: "provider-card", type: "button", "aria-pressed": key === provider ? "true" : "false" },
-      h("b", {}, labels[key]));
-    card.addEventListener("click", () => {
-      provider = key;
-      for (const el of providerCards) el.setAttribute("aria-pressed", el === card ? "true" : "false");
-      renderHint();
-    });
-    return card;
-  });
 
   const showError = (message: string) =>
     errorBox.replaceChildren(h("div", { class: "notice notice-bad", role: "alert" }, h("p", {}, message)));
@@ -728,8 +774,8 @@ export function connectForm(ctx: Ctx, onDone?: () => void): HTMLElement {
     busyButton(testBtn, true, "Checking…");
     try {
       tested = await api.testConnection(connection.value.trim());
-      const detected = tested.provider !== provider
-        ? ` That host looks like ${tested.provider === "generic" ? "a generic Postgres" : tested.provider} — Sintry detected it from the hostname.` : "";
+      const detected = tested.provider !== "generic"
+        ? ` Detected ${tested.provider} from the hostname.` : "";
       resultBox.replaceChildren(
         h("div", { class: tested.warnings.length ? "notice" : "notice notice-ok" },
           h("p", { class: "notice-title" },
@@ -751,9 +797,9 @@ export function connectForm(ctx: Ctx, onDone?: () => void): HTMLElement {
   connection.addEventListener("input", () => { tested = null; });
 
   const form = h("form", { novalidate: true },
-    h("div", { class: "provider-row", role: "group", "aria-label": "Where is this database hosted?" }, ...providerCards),
-    hintBox,
     field("Connection string", connection, "Encrypted, never shown again."),
+    h("p", { class: "connect-guide-link" },
+      h("a", { href: "#/integrations" }, "Provider setup guides →")),
     h("div", { style: "display:flex;gap:10px;margin:-4px 0 20px;flex-wrap:wrap" }, testBtn),
     resultBox,
     h("div", { class: "form-grid" },
@@ -801,7 +847,6 @@ export function connectForm(ctx: Ctx, onDone?: () => void): HTMLElement {
     } catch { /* storage select stays empty; server explains on submit */ }
   })();
 
-  renderHint();
   return form;
 }
 
@@ -831,4 +876,50 @@ export function connectScreen(ctx: Ctx): HTMLElement {
         h("h1", { class: "page-title" }, "Connect a database"))),
     h("div", { class: "panel" }, connectForm(ctx)),
   );
+}
+
+/* ---------------- integrations (v17) ---------------- */
+
+const READ_ONLY_SQL =
+  "CREATE ROLE sintry_backup LOGIN PASSWORD 'choose-a-strong-password';\nGRANT pg_read_all_data TO sintry_backup;";
+
+/** Provider guidance moved out of the connect form (v17): one sparse
+ *  card per host, gotcha first, read-only role SQL with copy. */
+export function integrationsScreen(ctx: Ctx): HTMLElement {
+  const guides: Array<{ name: string; line: string; points: string[] }> = [
+    { name: "Neon", line: "Use the direct host — no -pooler.",
+      points: ["Copy the direct (non-pooled) connection string from the Neon console.",
+        "Pooled connections can break pg_dump; Sintry blocks -pooler hosts before the first dump."] },
+    { name: "Supabase", line: "Direct or session mode (5432), not 6543.",
+      points: ["Transaction pooling on 6543 cannot hold the session pg_dump needs.",
+        "Storage files are not part of a database backup — back those up separately."] },
+    { name: "Railway", line: "Use the public TCP proxy connection string.",
+      points: ["Sintry checks the proxy host and port before the first dump."] },
+    { name: "Any Postgres 14–17", line: "Reachable host, TLS required.",
+      points: ["Allowlist Sintry's egress IPs if your provider firewalls by IP.",
+        "The dump tool version is matched to your server major version."] },
+  ];
+  const card = (g: typeof guides[number]) => {
+    const copyBtn = h("button", { class: "btn btn-ghost btn-small", type: "button" }, "Copy SQL") as HTMLButtonElement;
+    copyBtn.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(READ_ONLY_SQL); toast("Read-only role SQL copied."); }
+      catch { toast("Copy failed — select the SQL manually.", "error"); }
+    });
+    return h("article", { class: "panel integ-card" },
+      h("h2", { class: "section-title" }, g.name),
+      h("p", { class: "integ-line" }, g.line),
+      h("ul", { class: "integ-points" }, ...g.points.map((pt) => h("li", {}, pt))),
+      h("details", { class: "connect-disclosure" },
+        h("summary", {}, "Read-only role"),
+        h("pre", { class: "code" }, READ_ONLY_SQL),
+        h("div", { style: "margin-top:10px" }, copyBtn)));
+  };
+  return h("div", {},
+    h("div", { class: "page-head" },
+      h("div", {},
+        h("h1", { class: "page-title page-title-lg" }, "Integrations"),
+        h("p", { class: "page-sub" },
+          "Where your Postgres lives, and the one gotcha per host. Connecting itself only needs a connection string.")),
+      connectButton(ctx)),
+    h("div", { class: "integ-grid" }, ...guides.map(card)));
 }

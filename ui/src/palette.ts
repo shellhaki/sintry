@@ -3,7 +3,8 @@ export interface PaletteItem { label: string; hint: string; path: string }
 export const PALETTE_ITEMS: PaletteItem[] = [
   { label: "Overview", hint: "Metrics, proof and what needs attention", path: "#/" },
   { label: "Databases", hint: "Every watched database and its health", path: "#/databases" },
-  { label: "Connect database", hint: "Neon, Supabase or generic Postgres", path: "#/connect" },
+  { label: "Connect database", hint: "Paste a connection string", path: "#/connect" },
+  { label: "Integrations", hint: "Neon, Supabase, Railway setup guides", path: "#/integrations" },
   { label: "Storage", hint: "Managed and bring-your-own buckets", path: "#/storage" },
   { label: "Alerts", hint: "Failures and verification problems", path: "#/alerts" },
   { label: "Settings", hint: "Profile, workspace and webhooks", path: "#/settings" },

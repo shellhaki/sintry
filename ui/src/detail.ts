@@ -338,7 +338,7 @@ function settingsTab(db: Database, ctx: Ctx): HTMLElement {
   );
 }
 
-export function databaseScreen(ctx: Ctx, id: string): HTMLElement {
+export function databaseScreen(ctx: Ctx, id: string, initialTab?: "settings"): HTMLElement {
   const root = h("div", {}, spinner("Loading database…"));
   const render = ([db, backupsResult, policy]: [Database, { backups: Backup[] }, Policy]) => {
       const backupBtn = h("button", { class: "btn btn-primary", type: "button" }, "Back up now") as HTMLButtonElement;
@@ -396,7 +396,7 @@ export function databaseScreen(ctx: Ctx, id: string): HTMLElement {
           backupBtn),
         summary, tabBar, tabBody,
       );
-      renderTab("Backups");
+      renderTab(initialTab === "settings" ? "Settings" : "Backups");
   };
   void swr(`database:${id}`,
     () => Promise.all([api.database(id), api.backups(id), api.policy(id)]),

@@ -1,6 +1,6 @@
 export type Route =
   | { name: "overview" } | { name: "databases" } | { name: "login" } | { name: "landing" } | { name: "connect" }
-  | { name: "database"; id: string } | { name: "storage" }
+  | { name: "database"; id: string; tab?: "settings" } | { name: "storage" } | { name: "integrations" }
   | { name: "alerts" } | { name: "settings"; section: SettingsSection } | { name: "not-found" };
 
 export type SettingsSection = "preferences" | "team" | "connections" | "audit";
@@ -13,14 +13,16 @@ export function parseRoute(hash: string): Route {
   if (path === "/databases") return { name: "databases" };
   if (path === "/connect") return { name: "connect" };
   if (path === "/storage") return { name: "storage" };
+  if (path === "/integrations") return { name: "integrations" };
   if (path === "/alerts") return { name: "alerts" };
   if (path === "/settings") return { name: "settings", section: "preferences" };
   const settingsMatch = /^\/settings\/(team|connections|audit)$/.exec(path);
   if (settingsMatch?.[1]) {
     return { name: "settings", section: settingsMatch[1] as SettingsSection };
   }
-  const match = /^\/databases\/([^/]+)$/.exec(path);
-  if (match?.[1]) return { name: "database", id: decodeURIComponent(match[1]) };
+  const match = /^\/databases\/([^/]+)(\/settings)?$/.exec(path);
+  if (match?.[1]) return { name: "database", id: decodeURIComponent(match[1]),
+    ...(match[2] ? { tab: "settings" as const } : {}) };
   return { name: "not-found" };
 }
 

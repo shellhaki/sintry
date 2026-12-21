@@ -2,7 +2,7 @@ import { api, type Me } from "./api.ts";
 import { emptyState, h, icon, mark, spinner, toast } from "./dom.ts";
 import { filterPalette } from "./palette.ts";
 import { databaseScreen } from "./detail.ts";
-import { connectButton, connectScreen, databasesScreen, loginScreen, openConnectDrawer, overviewScreen, type Ctx } from "./screens.ts";
+import { connectButton, connectScreen, databasesScreen, integrationsScreen, loginScreen, openConnectDrawer, overviewScreen, type Ctx } from "./screens.ts";
 import { alertsScreen, settingsScreen, storageScreen } from "./settings.ts";
 import { landingScreen } from "./landing.ts";
 import { navigate, parseRoute, resolveRoute, type Route } from "./router.ts";
@@ -24,11 +24,12 @@ const ctx: Ctx = {
   rerender() { render(); },
 };
 
-const NAV: Array<{ path: string; label: string; icon: "home" | "database" | "storage" | "bell" | "settings"; routes: Route["name"][] }> = [
+const NAV: Array<{ path: string; label: string; icon: "home" | "database" | "storage" | "bell" | "settings" | "book"; routes: Route["name"][] }> = [
   { path: "#/", label: "Overview", icon: "home", routes: ["overview"] },
   { path: "#/databases", label: "Databases", icon: "database", routes: ["databases", "database", "connect"] },
   { path: "#/storage", label: "Storage", icon: "storage", routes: ["storage"] },
   { path: "#/alerts", label: "Alerts", icon: "bell", routes: ["alerts"] },
+  { path: "#/integrations", label: "Integrations", icon: "book", routes: ["integrations"] },
   { path: "#/settings", label: "Settings", icon: "settings", routes: ["settings"] },
 ];
 
@@ -247,6 +248,7 @@ function secondarySidebar(route: Route): HTMLElement {
       item("#/databases", "Databases", "database",
         route.name === "databases" || route.name === "database" || route.name === "connect"),
       item("#/storage", "Storage", "storage", route.name === "storage"),
+      item("#/integrations", "Integrations", "book", route.name === "integrations"),
     ]),
     group("respond", "Respond", [
       item("#/alerts", "Alerts", "bell", route.name === "alerts"),
@@ -292,9 +294,10 @@ function render(): void {
     route.name === "overview" ? overviewScreen(ctx)
     : route.name === "databases" ? databasesScreen(ctx)
     : route.name === "connect" ? connectScreen(ctx)
-    : route.name === "database" ? databaseScreen(ctx, route.id)
+    : route.name === "database" ? databaseScreen(ctx, route.id, route.tab)
     : route.name === "storage" ? storageScreen(ctx)
     : route.name === "alerts" ? alertsScreen(ctx)
+    : route.name === "integrations" ? integrationsScreen(ctx)
     : route.name === "settings" ? settingsScreen(ctx, route.section)
     : emptyState("This page is not being watched",
         "The route does not exist. Your databases, however, are still exactly where you left them.",

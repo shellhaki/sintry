@@ -59,6 +59,8 @@ describe("parseRoute", () => {
     expect(parseRoute("#/connect")).toEqual({ name: "connect" });
     expect(parseRoute("#/databases/abc-123")).toEqual({ name: "database", id: "abc-123" });
     expect(parseRoute("#/storage")).toEqual({ name: "storage" });
+    expect(parseRoute("#/integrations")).toEqual({ name: "integrations" });
+    expect(parseRoute("#/databases/abc-123/settings")).toEqual({ name: "database", id: "abc-123", tab: "settings" });
     expect(parseRoute("#/alerts")).toEqual({ name: "alerts" });
     expect(parseRoute("#/settings")).toEqual({ name: "settings", section: "preferences" });
     expect(parseRoute("#/settings/team")).toEqual({ name: "settings", section: "team" });
@@ -91,8 +93,8 @@ describe("apiErrorMessage", () => {
 import { filterPalette } from "../ui/src/palette.ts";
 describe("filterPalette", () => {
   test("empty query lists all destinations", () => {
-    expect(filterPalette("").length).toBe(8);
-    expect(filterPalette("  ").length).toBe(8);
+    expect(filterPalette("").length).toBe(9);
+    expect(filterPalette("  ").length).toBe(9);
     expect(filterPalette("overview").map((i) => i.path)).toEqual(["#/"]);
     expect(filterPalette("databases").map((i) => i.path)).toContain("#/databases");
   });
@@ -101,6 +103,7 @@ describe("filterPalette", () => {
     expect(filterPalette("webhooks").map((i) => i.path)).toEqual(["#/settings"]);
     expect(filterPalette("audit").map((i) => i.path)).toContain("#/settings/audit");
     expect(filterPalette("team").map((i) => i.path)).toContain("#/settings/team");
+    expect(filterPalette("neon").map((i) => i.path)).toContain("#/integrations");
     expect(filterPalette("nope")).toEqual([]);
   });
 });
