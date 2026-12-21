@@ -1,0 +1,16 @@
+name = "sintry-api"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+# Scheduler tick: enqueue due backups, check overdue alerts.
+[triggers]
+crons = ["*/5 * * * *"]
+
+# Secrets are set with `wrangler secret put <NAME>` (values live in Envi, never here):
+#   DATABASE_URL, DATABASE_URL_DIRECT, SINTRY_MASTER_KEY, SESSION_SECRET
+# Optional: EMAIL_PROVIDER_API_KEY, ALERT_FROM_EMAIL,
+#   STORAGE_ENDPOINT, STORAGE_BUCKET, STORAGE_ACCESS_KEY_ID,
+#   STORAGE_SECRET_ACCESS_KEY, STORAGE_REGION, APP_URL
+[vars]
+APP_URL = ""
