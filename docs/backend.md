@@ -83,3 +83,17 @@ per-job scratch containers land.
 - Known limits: no queue heartbeat (stale reclaim at 30 min can duplicate a very
   long dump), test-connection is parse+warnings only (live test deferred to
   worker), no CORS, no org member invites/roles yet.
+
+## Dashboard UI
+
+Vanilla TypeScript SPA in `ui/` (no framework, no extra dependencies), bundled
+by `bun run build:ui` into `public/` (`app.js`, `index.html`, `styles.css` —
+generated, gitignored). In production, Workers static assets serve it
+same-origin with the API (`wrangler.toml` `[assets]`, `run_worker_first` for
+`/v1/*` and `/health`), so the session cookie needs no CORS. Locally,
+`bun run dev` serves the same files next to the API. Screens: email-code
+login, watch-floor overview with health verdicts, connect flow with
+provider hints and connection-string warnings, database detail (backups,
+verification proof, download, restore, policy), storage targets, alerts,
+webhooks, audit log, workspace settings. Healthy is only ever shown for a
+restore-verified backup, and lime is reserved for verified/primary actions.

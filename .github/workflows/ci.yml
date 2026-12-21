@@ -56,6 +56,9 @@ jobs:
       - name: Test
         run: bun test
 
+      - name: Build dashboard UI
+        run: bun run build:ui
+
   worker-image:
     name: Build worker image
     runs-on: ubuntu-latest

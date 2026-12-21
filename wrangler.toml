@@ -14,3 +14,11 @@ crons = ["*/5 * * * *"]
 #   STORAGE_SECRET_ACCESS_KEY, STORAGE_REGION, APP_URL
 [vars]
 APP_URL = ""
+
+# Dashboard SPA (ui/ -> public/ via `bun run build:ui`), served same-origin
+# so the session cookie needs no CORS. API routes always hit the Worker.
+[assets]
+directory = "./public"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/v1/*", "/health"]
