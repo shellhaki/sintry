@@ -10,7 +10,7 @@ import {
   generateDataKey,
   wrapDataKey,
 } from "../crypto/index.ts";
-import { enqueue } from "../queue/index.ts";
+import { enqueueIfAbsent } from "../queue/index.ts";
 import { dispatchAlert, resolveAlert } from "./alerts.ts";
 import { probeSourceDefault } from "./probe.ts";
 import {
@@ -24,6 +24,8 @@ import {
   loadStorageTarget,
   pgArgsAndEnv,
   pgConnectionParts,
+  exitedWithTimeout,
+  SPAWN_TIMEOUT_MS,
   sanitizeMessage,
   toNumber,
   type WorkerDeps,
@@ -74,7 +76,10 @@ export async function runBackupJob(
     env.SINTRY_MASTER_KEY,
     database.connection_string_encrypted,
   );
-  const parts = pgConnectionParts(connectionString);
+  const parts = pgConnectionParts(connectionString, {
+    enforce: true,
+    allowPrivateHosts: env.SINTRY_ALLOW_PRIVATE_HOSTS,
+  });
   const secrets = [connectionString, parts.password];
 
   const startedAt = depsNow(deps);
@@ -122,7 +127,7 @@ export async function runBackupJob(
       await proc.exited.catch(() => -1);
       throw err;
     }
-    const exitCode = await proc.exited;
+    const exitCode = await exitedWithTimeout(proc, SPAWN_TIMEOUT_MS, "pg_dump");
     const stderr = await stderrPromise;
     if (exitCode !== 0) {
       // A partial object may have been uploaded; it is not a backup.
@@ -150,6 +155,15 @@ export async function runBackupJob(
       durationMs,
       wrappedDataKey,
     });
+
+    // Manifest sidecar in the bucket (customer's own storage): enables the
+    // decrypt exit path with only the bucket + master key, even if Sintry
+    // disappears. Contains wrappedDataKey, never the master/data key.
+    await storage.putObject(
+      `${objectKey}.manifest.json`,
+      new TextEncoder().encode(JSON.stringify(manifest, null, 2)),
+      "application/json",
+    );
 
     // Previous succeeded backup, for the size-anomaly check, before this row
     // becomes the newest succeeded one.
@@ -194,14 +208,18 @@ export async function runBackupJob(
     // at most one backup per database per UTC day — specifically, this backup
     // is verified only if no verification has passed today (DB clock). The
     // dashboard must show sampled-out backups as unverified, not implied.
+    // Everything below is post-success: the backup row already says
+    // 'succeeded', so an enqueue/alert failure must not flip it to failed.
+    let verifyEnqueued = false;
+    try {
     const policies = await db.query<PolicyRow>(
       `SELECT verification_mode FROM policies WHERE database_id = $1`,
       [database.id],
     );
-    let verifyEnqueued = false;
     const mode = policies[0]?.verification_mode ?? "every";
     if (mode !== "sampled") {
-      await enqueue(db, "verify", { backupId, databaseId: database.id });
+      await enqueueIfAbsent(db, "verify", { backupId, databaseId: database.id },
+        { orgId: database.org_id });
       verifyEnqueued = true;
     } else {
       const passedToday = await db.query<IdRow>(
@@ -212,7 +230,8 @@ export async function runBackupJob(
         [database.id],
       );
       if (passedToday.length === 0) {
-        await enqueue(db, "verify", { backupId, databaseId: database.id });
+        await enqueueIfAbsent(db, "verify", { backupId, databaseId: database.id },
+          { orgId: database.org_id });
         verifyEnqueued = true;
       }
     }
@@ -234,9 +253,15 @@ export async function runBackupJob(
       );
     }
 
-    await resolveAlert(db, database.id, "backup_failed");
-    await resolveAlert(db, database.id, "backup_overdue");
-    await resolveAlert(db, database.id, "connection_broken");
+    await resolveAlert(db, database.id, "backup_failed", env, deps.fetchFn);
+    await resolveAlert(db, database.id, "backup_overdue", env, deps.fetchFn);
+    await resolveAlert(db, database.id, "connection_broken", env, deps.fetchFn);
+    } catch (postErr) {
+      console.error(
+        `backup ${backupId} succeeded but post-success step failed: ` +
+          sanitizeMessage(errorMessage(postErr), secrets),
+      );
+    }
 
     return { backupId, manifest, verifyEnqueued };
   } catch (err) {

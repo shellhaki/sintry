@@ -255,6 +255,9 @@ export class S3Storage {
 
     const init: RequestInit = {
       method: options.method,
+      // Per-request timeout + no redirect following (SSRF bounce guard).
+      signal: AbortSignal.timeout(120_000),
+      redirect: "manual",
       headers: {
         authorization:
           `AWS4-HMAC-SHA256 Credential=${this.accessKeyId}/${scope}, ` +

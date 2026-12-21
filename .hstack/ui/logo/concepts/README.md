@@ -5,7 +5,7 @@ rejected as generic. Full reasoning is in [`../BRIEF.md`](../BRIEF.md).
 
 1. **Liquid S** — two snapshot arcs mirroring each other, chrome finish. The flashiest direction and
    the fastest to date; the finish was doing the work the form should do. Not chosen.
-2. **Sentry eye** — concentric broken rings for retention layers, a verified point in the center.
+2. **Sintry eye** — concentric broken rings for retention layers, a verified point in the center.
    Chosen, then regularized into the final geometry in [`../final/`](../final/) and
    [`../../../../brand/logo/`](../../../../brand/logo/).
 3. **Time-loop spiral** — square spiral, Swiss/brutalist, one orange verification break. The most

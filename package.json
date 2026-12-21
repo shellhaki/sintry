@@ -16,7 +16,9 @@
     "dev": "bun run src/dev.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit",
-    "worker": "bun run src/worker/main.ts"
+    "worker": "bun run src/worker/main.ts",
+    "build:ui": "bun run scripts/build-ui.ts",
+    "dev:ui": "bun run build:ui && bun run dev"
   },
   "type": "module",
   "version": "0.1.0"

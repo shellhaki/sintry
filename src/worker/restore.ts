@@ -9,6 +9,8 @@ import {
 import {
   collectStreamText,
   defaultSpawn,
+  exitedWithTimeout,
+  SPAWN_TIMEOUT_MS,
   errorMessage,
   feedStdin,
   loadBackup,
@@ -56,7 +58,10 @@ export async function runRestoreJob(
     env.SINTRY_MASTER_KEY,
     job.payload.targetConnectionStringEncrypted,
   );
-  const parts = pgConnectionParts(targetConnectionString);
+  const parts = pgConnectionParts(targetConnectionString, {
+    enforce: true,
+    allowPrivateHosts: env.SINTRY_ALLOW_PRIVATE_HOSTS,
+  });
   const secrets = [targetConnectionString, parts.password];
 
   try {
@@ -79,7 +84,7 @@ export async function runRestoreJob(
     );
     const stderrPromise = collectStreamText(proc.stderr);
     await feedStdin(proc, download.stream);
-    const exitCode = await proc.exited;
+    const exitCode = await exitedWithTimeout(proc, SPAWN_TIMEOUT_MS, "pg_restore");
     const stderr = await stderrPromise;
     const harmful = stderr
       .split("\n")
@@ -108,6 +113,18 @@ export async function runRestoreJob(
     return { backupId: backup.id, restored: true };
   } catch (err) {
     const message = sanitizeMessage(errorMessage(err), secrets);
+    await db.query(
+      `INSERT INTO audit_events
+         (org_id, actor_user_id, actor_type, action, target_type, target_id, metadata)
+       VALUES ($1, $2, $3, 'backup.restore_failed', 'backup', $4, $5::jsonb)`,
+      [
+        backup.org_id,
+        job.payload.requestedBy ?? null,
+        job.payload.requestedBy ? "user" : "worker",
+        backup.id,
+        JSON.stringify({ databaseId: backup.database_id, jobId: job.id, error: message }),
+      ],
+    ).catch(() => {});
     throw err instanceof SintryError
       ? new SintryError(err.code, message, err.status)
       : new SintryError("restore_failed", message, 500);

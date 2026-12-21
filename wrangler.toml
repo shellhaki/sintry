@@ -11,6 +11,34 @@ crons = ["*/5 * * * *"]
 #   DATABASE_URL, DATABASE_URL_DIRECT, SINTRY_MASTER_KEY, SESSION_SECRET
 # Optional: EMAIL_PROVIDER_API_KEY, ALERT_FROM_EMAIL,
 #   STORAGE_ENDPOINT, STORAGE_BUCKET, STORAGE_ACCESS_KEY_ID,
-#   STORAGE_SECRET_ACCESS_KEY, STORAGE_REGION, APP_URL
+#   STORAGE_SECRET_ACCESS_KEY, STORAGE_REGION (managed bucket = Cloudflare R2,
+#   STORAGE_REGION=auto), SCRATCH_DATABASE_URL (worker only, not the API).
+#
+# Split deploy (frontend + docs on Cloudflare, API on this Worker):
+#   frontend  https://sintry.nikka.boxd.sh        (for now; real domain later)
+#   docs      https://docs.nikka.boxd.sh   (same SPA, hostname routing)
+#   api       https://api.nikka.boxd.sh    (this Worker)
+# boxd.sh is not a Cloudflare zone we control, so api/docs hostnames cannot
+# be Worker custom domains yet. Interim: single-Worker same-origin
+# (workers.dev URL, or the boxd preview proxy) — in that mode clear
+# SESSION_COOKIE_DOMAIN and set APP_URL to the origin actually in use.
+# When a real domain is bought and added to Cloudflare, attach:
+#   routes = [{ pattern = "api.<domain>", custom_domain = true }]  (this Worker)
+#   frontend Worker/Pages: <domain> + docs.<domain> custom domains.
 [vars]
-APP_URL = ""
+APP_URL = "https://sintry.nikka.boxd.sh"
+# Exact extra origins allowed credentialed CORS (APP_URL origin is automatic).
+CORS_ALLOWED_ORIGINS = "https://docs.nikka.boxd.sh"
+# Parent domain so the api subdomain's session cookie is sent by the frontend.
+SESSION_COOKIE_DOMAIN = ".nikka.boxd.sh"
+
+# Dashboard + landing + docs SPA (ui/ -> public/ via `bun run build:ui`).
+# Same-origin serving still works (preview/dev/single-Worker); for the split
+# deploy build the frontend with:
+#   SINTRY_API_BASE_URL=https://api.nikka.boxd.sh bun run build:ui
+# and deploy public/ as its own Worker (static assets) or Pages project.
+[assets]
+directory = "./public"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/v1/*", "/health"]

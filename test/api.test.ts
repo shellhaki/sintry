@@ -55,6 +55,7 @@ class FakeDb implements Db {
     alerts: [],
     audit_events: [],
     webhooks: [],
+    org_invites: [],
   };
 
   seed(table: string, row: Row): Row {
@@ -79,10 +80,28 @@ class FakeDb implements Db {
   private matches(row: Row, where: string, params: unknown[]): boolean {
     return where.split(/\s+AND\s+/i).every((condition) => {
       const cond = condition.trim();
-      const eq = /^(\w+) = (.+)$/.exec(cond);
-      if (eq?.[1] && eq[2]) return row[eq[1]] === this.evalValue(eq[2], params);
-      const isNull = /^(\w+) IS NULL$/.exec(cond);
+      const inMatch = /^(?:\w+\.)?(\w+) IN \(([^)]+)\)$/.exec(cond);
+      if (inMatch?.[1] && inMatch[2]) {
+        const values = splitTopLevel(inMatch[2]).map((v) => this.evalValue(v, params));
+        return values.includes(row[inMatch[1]]);
+      }
+      const cmp = /^(?:\w+\.)?(\w+) (<=|>=|<|>|=) (.+)$/.exec(cond);
+      if (cmp?.[1] && cmp[2] && cmp[3]) {
+        const left = row[cmp[1]];
+        const right = this.evalValue(cmp[3], params);
+        if (cmp[2] === "=") return left === right;
+        if (left === null || left === undefined || right === null) return false;
+        const l = String(left);
+        const r = String(right);
+        if (cmp[2] === "<") return l < r;
+        if (cmp[2] === "<=") return l <= r;
+        if (cmp[2] === ">") return l > r;
+        return l >= r;
+      }
+      const isNull = /^(?:\w+\.)?(\w+) IS NULL$/.exec(cond);
       if (isNull?.[1]) return row[isNull[1]] === null || row[isNull[1]] === undefined;
+      const isNotNull = /^(?:\w+\.)?(\w+) IS NOT NULL$/.exec(cond);
+      if (isNotNull?.[1]) return row[isNotNull[1]] !== null && row[isNotNull[1]] !== undefined;
       throw new Error(`FakeDb: cannot evaluate condition: ${cond}`);
     });
   }
@@ -127,7 +146,23 @@ class FakeDb implements Db {
       row.consumed_at ??= null;
     }
     if (table === "sessions") row.revoked_at ??= null;
-    if (table === "jobs") row.status ??= "queued";
+    if (table === "jobs") {
+      row.status ??= "queued";
+      row.attempts ??= 0;
+      row.run_at ??= new Date().toISOString();
+      row.completed_at ??= null;
+      row.last_error ??= null;
+    }
+    if (table === "webhooks") {
+      row.events ??= [];
+      row.enabled ??= true;
+      row.last_delivered_at ??= null;
+      row.last_error ??= null;
+    }
+    if (table === "alerts") {
+      row.acknowledged_at ??= null;
+      row.resolved_at ??= null;
+    }
 
     const rows = this.tables[table];
     if (!rows) throw new Error(`FakeDb: unknown table ${table}`);
@@ -145,11 +180,16 @@ class FakeDb implements Db {
   private update(sql: string, params: unknown[]): Row[] {
     if (/attempts = attempts \+ 1/i.test(sql)) {
       const row = this.tables.login_codes?.find((r) => r.id === params[0]);
-      if (row) {
-        row.attempts = Number(row.attempts ?? 0) + 1;
-        if (Number(row.attempts) >= 5) row.consumed_at = params[1];
-      }
-      return [];
+      if (!row || Number(row.attempts ?? 0) >= 5 || row.consumed_at) return [];
+      row.attempts = Number(row.attempts ?? 0) + 1;
+      if (Number(row.attempts) >= 5) row.consumed_at = params[1];
+      return /RETURNING/i.test(sql) ? [row] : [];
+    }
+    if (/^UPDATE login_codes SET consumed_at/i.test(sql) && /attempts < 5/i.test(sql)) {
+      const row = this.tables.login_codes?.find((r) => r.id === params[0]);
+      if (!row || row.consumed_at || Number(row.attempts ?? 0) >= 5) return [];
+      row.consumed_at = params[1];
+      return [row];
     }
     const match = /^UPDATE (\w+) SET (.+) WHERE (.+?)( RETURNING .+)?$/i.exec(sql);
     if (!match?.[1] || !match[2] || !match[3]) throw new Error(`FakeDb: bad UPDATE: ${sql}`);
@@ -207,14 +247,50 @@ class FakeDb implements Db {
       last_verified_at: lastVerifiedAt ?? null,
       last_verification_status: lastVerification?.status ?? null,
       has_open_alert: (this.tables.alerts ?? []).some(
-        (a) => a.database_id === database.id && a.status === "open",
+        (a) => a.database_id === database.id &&
+          (a.status === "open" || a.status === "acknowledged"),
       ),
+      last_error: database.last_error ?? null,
     };
   }
 
   private select(sql: string, params: unknown[]): Row[] {
     const t = this.tables;
     if (/^SELECT 1 AS ok$/i.test(sql)) return [{ ok: 1 }];
+    const countMatch = /^SELECT count\(\*\)::int AS count FROM (\w+)(?: WHERE (.+))?$/i.exec(sql);
+    if (countMatch?.[1] && !/login_codes|backups/i.test(countMatch[1])) {
+      const rows = (t[countMatch[1]] ?? []).filter(
+        (r) => !countMatch[2] || this.matches(r, countMatch[2], params),
+      );
+      return [{ count: rows.length }];
+    }
+    if (/^SELECT id FROM jobs/i.test(sql) && /payload ->>/i.test(sql)) {
+      const rows = (t.jobs ?? []).filter(
+        (j) => j.kind === params[0] &&
+          (j.status === "queued" || j.status === "running") &&
+          String(rec(j.payload)[String(params[1])] ?? "") === String(params[2]),
+      );
+      return rows.slice(0, 1);
+    }
+    if (/FROM jobs j/i.test(sql)) {
+      const job = (t.jobs ?? []).find((j) => j.id === params[0]);
+      if (!job) return [];
+      const payload = rec(job.payload);
+      const database = (t.databases ?? []).find((d) => d.id === payload.databaseId);
+      const backup = (t.backups ?? []).find((b) => b.id === payload.backupId);
+      const orgId = (job.org_id as string | undefined) ?? database?.org_id ?? backup?.org_id;
+      if (orgId !== params[1]) return [];
+      return [{ ...job, org_id: orgId }];
+    }
+    if (/FROM webhooks WHERE id/i.test(sql)) {
+      return (t.webhooks ?? []).filter((r) => r.id === params[0] && r.org_id === params[1]);
+    }
+    if (/FROM org_invites WHERE id/i.test(sql)) {
+      return (t.org_invites ?? []).filter((r) => r.id === params[0] && r.org_id === params[1]);
+    }
+    if (/FROM alerts WHERE id/i.test(sql)) {
+      return (t.alerts ?? []).filter((r) => r.id === params[0] && r.org_id === params[1]);
+    }
     if (/count\(\*\)::int AS count FROM login_codes/i.test(sql)) {
       const count = (t.login_codes ?? []).filter(
         (r) => r.email === params[0] && String(r.created_at) > String(params[1]),
@@ -250,12 +326,29 @@ class FakeDb implements Db {
           user_id: user.id,
           org_id: user.org_id,
           email: user.email,
+          name: user.name ?? null,
           role: user.role,
         },
       ];
     }
     if (/FROM users WHERE email/i.test(sql)) {
       return (t.users ?? []).filter((r) => r.email === params[0]);
+    }
+    if (/FROM users WHERE org_id/i.test(sql)) {
+      return (t.users ?? []).filter((r) => r.org_id === params[0]);
+    }
+    if (/FROM users WHERE id = \$1 AND org_id = \$2/i.test(sql)) {
+      return (t.users ?? []).filter((r) => r.id === params[0] && r.org_id === params[1]);
+    }
+    if (/FROM org_invites WHERE org_id = \$1 AND status = \$2/i.test(sql)) {
+      return [...(t.org_invites ?? [])]
+        .filter((r) => r.org_id === params[0] && r.status === params[1]).reverse();
+    }
+    if (/FROM org_invites WHERE email = \$1 AND status = \$2/i.test(sql)) {
+      const rows = (t.org_invites ?? [])
+        .filter((r) => r.email === params[0] && r.status === params[1]);
+      const latest = rows[rows.length - 1];
+      return latest ? [latest] : [];
     }
     if (/FROM orgs WHERE id/i.test(sql)) {
       return (t.orgs ?? []).filter((r) => r.id === params[0]);
@@ -288,7 +381,16 @@ class FakeDb implements Db {
         (r) => r.id === params[0] && r.org_id === params[1],
       );
       if (!database) return [];
-      return [...(t.backups ?? [])].filter((r) => r.database_id === params[0]).reverse();
+      let rows = [...(t.backups ?? [])].filter((r) => r.database_id === params[0]);
+      rows.sort((a, b) =>
+        String(b.created_at).localeCompare(String(a.created_at)) ||
+        String(b.id).localeCompare(String(a.id)));
+      if (params[2]) {
+        rows = rows.filter((r) =>
+          String(r.created_at) < String(params[2]) ||
+          (String(r.created_at) === String(params[2]) && String(r.id) < String(params[3])));
+      }
+      return rows.slice(0, Number(params[4] ?? 100));
     }
     if (/FROM backups b JOIN databases d/i.test(sql) && /b\.id = \$1/i.test(sql)) {
       const backup = (t.backups ?? []).find((r) => r.id === params[0]);
@@ -312,32 +414,82 @@ class FakeDb implements Db {
         ? (t.databases ?? []).find((r) => r.id === backup.database_id && r.org_id === params[1])
         : undefined;
       if (!backup || !database) return [];
-      return [...(t.verifications ?? [])].filter((r) => r.backup_id === params[0]).reverse();
+      let rows = [...(t.verifications ?? [])].filter((r) => r.backup_id === params[0]);
+      rows.sort((a, b) =>
+        String(b.created_at).localeCompare(String(a.created_at)) ||
+        String(b.id).localeCompare(String(a.id)));
+      if (params[2]) {
+        rows = rows.filter((r) =>
+          String(r.created_at) < String(params[2]) ||
+          (String(r.created_at) === String(params[2]) && String(r.id) < String(params[3])));
+      }
+      return rows.slice(0, Number(params[4] ?? 100));
+    }
+    if (/FROM alerts a/i.test(sql) && /a\.id = \$1/i.test(sql)) {
+      const alert = (t.alerts ?? []).find((a) => a.id === params[0]);
+      const database = alert
+        ? (t.databases ?? []).find((d) => d.id === alert.database_id && d.org_id === params[1])
+        : undefined;
+      if (!alert || !database) return [];
+      return [{ ...alert, database_name: database.name }];
     }
     if (/FROM alerts a/i.test(sql)) {
-      return (t.alerts ?? [])
-        .filter((a) =>
-          (t.databases ?? []).some((d) => d.id === a.database_id && d.org_id === params[0]),
-        )
-        .map((a) => ({
-          ...a,
-          database_name: (t.databases ?? []).find((d) => d.id === a.database_id)?.name,
-        }));
+      let rows = (t.alerts ?? []).filter((a) =>
+        (t.databases ?? []).some((d) => d.id === a.database_id && d.org_id === params[0]));
+      rows = [...rows].sort((a, b) =>
+        String(b.opened_at ?? b.created_at).localeCompare(String(a.opened_at ?? a.created_at)) ||
+        String(b.id).localeCompare(String(a.id)));
+      if (params[1]) {
+        rows = rows.filter((r) =>
+          String(r.opened_at ?? r.created_at) < String(params[1]) ||
+          (String(r.opened_at ?? r.created_at) === String(params[1]) &&
+            String(r.id) < String(params[2])));
+      }
+      return rows.slice(0, Number(params[3] ?? 100)).map((a) => ({
+        ...a,
+        created_at: a.opened_at ?? a.created_at,
+        database_name: (t.databases ?? []).find((d) => d.id === a.database_id)?.name,
+      }));
     }
     if (/FROM webhooks/i.test(sql)) {
       return (t.webhooks ?? []).filter((r) => r.org_id === params[0]);
     }
     if (/FROM audit_events/i.test(sql)) {
-      return [...(t.audit_events ?? [])]
-        .filter((r) => r.org_id === params[0])
-        .reverse()
-        .slice(0, Number(params[1] ?? 100));
+      let rows = [...(t.audit_events ?? [])].filter((r) => r.org_id === params[0]);
+      rows.sort((a, b) =>
+        String(b.created_at).localeCompare(String(a.created_at)) ||
+        String(b.id).localeCompare(String(a.id)));
+      if (params[1]) {
+        rows = rows.filter((r) =>
+          String(r.created_at) < String(params[1]) ||
+          (String(r.created_at) === String(params[1]) && String(r.id) < String(params[2])));
+      }
+      return rows.slice(0, Number(params[3] ?? 100)).map((r) => ({
+        ...r,
+        actor_email: (t.users ?? []).find((u) => u.id === r.actor_user_id)?.email ?? null,
+      }));
     }
     throw new Error(`FakeDb: unhandled SELECT: ${sql}`);
   }
 
   async query<R extends Record<string, unknown>>(text: string, params: unknown[] = []): Promise<R[]> {
     const sql = text.replace(/\s+/g, " ").trim();
+    if (/^WITH consumed AS/i.test(sql)) {
+      // Atomic request-code: params [email, now, id, codeHash, expiresAt, since, max]
+      const [email, now, id, codeHash, expiresAt, since, max] = params;
+      const recent = (this.tables.login_codes ?? []).filter(
+        (r) => r.email === email && String(r.created_at) > String(since),
+      ).length;
+      if (recent >= Number(max)) return [] as unknown as R[];
+      for (const r of this.tables.login_codes ?? []) {
+        if (r.email === email && !r.consumed_at) r.consumed_at = now;
+      }
+      this.tables.login_codes?.push({
+        id, email, code_hash: codeHash, expires_at: expiresAt,
+        attempts: 0, consumed_at: null, created_at: now,
+      });
+      return [{ id }] as unknown as R[];
+    }
     let rows: Row[];
     if (/^INSERT INTO/i.test(sql)) rows = this.insert(sql, params);
     else if (/^UPDATE/i.test(sql)) rows = this.update(sql, params);
@@ -419,9 +571,9 @@ async function call(
   h: Harness,
   method: string,
   path: string,
-  options: { body?: unknown; rawBody?: string; cookie?: string } = {},
+  options: { body?: unknown; rawBody?: string; cookie?: string; headers?: Record<string, string> } = {},
 ): Promise<Reply> {
-  const headers: Record<string, string> = { "content-type": "application/json" };
+  const headers: Record<string, string> = { "content-type": "application/json", ...options.headers };
   if (options.cookie) headers.cookie = options.cookie;
   const res = await h.app.request(path, {
     method,
@@ -744,9 +896,16 @@ describe("databases", () => {
     const reply = await call(h, "POST", `/v1/databases/${id}/backup-now`, { cookie });
     expect(reply.status).toBe(202);
     expect(reply.body.status).toBe("queued");
+    // The first backup from connect is still queued: deduped, not duplicated.
+    expect(reply.body.deduped).toBe(true);
     const jobs = (h.db.tables.jobs ?? []).filter((j) => j.kind === "backup");
-    expect(jobs).toHaveLength(2);
-    expect(jobs[1]?.id).toBe(reply.body.jobId);
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]?.id).toBe(reply.body.jobId);
+    // Once it finishes, backup-now queues a fresh job.
+    if (jobs[0]) jobs[0].status = "succeeded";
+    const again = await call(h, "POST", `/v1/databases/${id}/backup-now`, { cookie });
+    expect(again.body.deduped).toBe(false);
+    expect((h.db.tables.jobs ?? []).filter((j) => j.kind === "backup")).toHaveLength(2);
     expect((h.db.tables.audit_events ?? []).map((a) => a.action)).toContain(
       "database.backup_requested",
     );
@@ -857,7 +1016,9 @@ describe("org isolation", () => {
     const bAlerts = await call(h, "GET", "/v1/alerts", { cookie: b.cookie });
     expect(arr(bAlerts.body.alerts)).toHaveLength(0);
     const bAudit = await call(h, "GET", "/v1/audit-events", { cookie: b.cookie });
-    expect(arr(bAudit.body.auditEvents)).toHaveLength(0);
+    // B only sees B's own events (their login), never A's database activity.
+    expect(arr(bAudit.body.auditEvents).map((a) => a.action))
+      .not.toContain("database.connected");
     // A's database is untouched and no job was enqueued for B.
     expect(h.db.tables.databases?.[0]?.status).toBe("watching");
     expect((h.db.tables.jobs ?? []).filter((j) => j.kind === "restore")).toHaveLength(0);
@@ -1081,6 +1242,107 @@ describe("webhooks, alerts, audit", () => {
   });
 });
 
+
+// ---------------------------------------------------------------------------
+// Team members + invites (v16)
+// ---------------------------------------------------------------------------
+
+describe("team members and invites", () => {
+  test("owner invites, invitee signs in into the same org with the invited role", async () => {
+    const h = makeHarness();
+    const owner = await signIn(h, "ada@example.com");
+
+    const invited = await call(h, "POST", "/v1/team/invites", {
+      cookie: owner.cookie,
+      body: { email: "Grace@Example.com", role: "admin" },
+    });
+    expect(invited.status).toBe(201);
+    expect(rec(invited.body.invite).email).toBe("grace@example.com");
+    expect(rec(invited.body.invite).role).toBe("admin");
+    expect(rec(invited.body.invite).status).toBe("pending");
+    expect(h.emails.at(-1)?.to).toEqual(["grace@example.com"]);
+
+    const team = await call(h, "GET", "/v1/team", { cookie: owner.cookie });
+    expect(arr(team.body.members).map((m) => m.email)).toEqual(["ada@example.com"]);
+    expect(arr(team.body.invites)).toHaveLength(1);
+
+    const grace = await signIn(h, "grace@example.com");
+    expect(grace.org.id).toBe(owner.org.id);
+    expect(grace.user.role).toBe("admin");
+    expect(h.db.tables.orgs).toHaveLength(1);
+
+    const after = await call(h, "GET", "/v1/team", { cookie: owner.cookie });
+    expect(arr(after.body.members).map((m) => m.email).sort())
+      .toEqual(["ada@example.com", "grace@example.com"]);
+    expect(arr(after.body.invites)).toHaveLength(0);
+    expect((h.db.tables.audit_events ?? []).map((a) => a.action))
+      .toContain("team.invited");
+    expect((h.db.tables.audit_events ?? []).map((a) => a.action))
+      .toContain("team.joined");
+  });
+
+  test("member cannot invite; existing accounts and duplicates are rejected honestly", async () => {
+    const h = makeHarness();
+    const owner = await signIn(h, "ada@example.com");
+    await call(h, "POST", "/v1/team/invites", {
+      cookie: owner.cookie, body: { email: "mem@example.com", role: "member" },
+    });
+    const member = await signIn(h, "mem@example.com");
+    const denied = await call(h, "POST", "/v1/team/invites", {
+      cookie: member.cookie, body: { email: "x@example.com", role: "member" },
+    });
+    expect(denied.status).toBe(403);
+
+    const existing = await call(h, "POST", "/v1/team/invites", {
+      cookie: owner.cookie, body: { email: "mem@example.com", role: "member" },
+    });
+    expect(existing.status).toBe(409);
+
+    const other = await signIn(h, "other@example.com");
+    expect(other.org.id).not.toBe(owner.org.id);
+    const crossOrg = await call(h, "POST", "/v1/team/invites", {
+      cookie: owner.cookie, body: { email: "other@example.com", role: "member" },
+    });
+    expect(crossOrg.status).toBe(409);
+  });
+
+  test("revoke invite and remove member; owner and self are protected", async () => {
+    const h = makeHarness();
+    const owner = await signIn(h, "ada@example.com");
+    const invited = await call(h, "POST", "/v1/team/invites", {
+      cookie: owner.cookie, body: { email: "pending@example.com", role: "member" },
+    });
+    const revoked = await call(h, "DELETE",
+      `/v1/team/invites/${String(rec(invited.body.invite).id)}`, { cookie: owner.cookie });
+    expect(revoked.body.deleted).toBe(true);
+
+    await call(h, "POST", "/v1/team/invites", {
+      cookie: owner.cookie, body: { email: "mem@example.com", role: "member" },
+    });
+    const member = await signIn(h, "mem@example.com");
+    const removeSelf = await call(h, "DELETE",
+      `/v1/team/members/${String(owner.user.id)}`, { cookie: owner.cookie });
+    expect(removeSelf.status).toBe(400);
+    const removed = await call(h, "DELETE",
+      `/v1/team/members/${String(member.user.id)}`, { cookie: owner.cookie });
+    expect(removed.body.deleted).toBe(true);
+    const meAfter = await call(h, "GET", "/v1/me", { cookie: member.cookie });
+    expect(meAfter.status).toBe(401);
+  });
+
+  test("username can be set and is returned by me", async () => {
+    const h = makeHarness();
+    const { cookie } = await signIn(h, "ada@example.com");
+    const patched = await call(h, "PATCH", "/v1/me", {
+      cookie, body: { name: "Ada Lovelace" },
+    });
+    expect(patched.status).toBe(200);
+    expect(rec(patched.body.user).name).toBe("Ada Lovelace");
+    const me = await call(h, "GET", "/v1/me", { cookie });
+    expect(rec(me.body.user).name).toBe("Ada Lovelace");
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Health derivation
 // ---------------------------------------------------------------------------
@@ -1138,5 +1400,355 @@ describe("deriveHealthState", () => {
     expect(deriveHealthState({ ...base, lastVerificationStatus: "failed" }, now)).toBe("failing");
     expect(deriveHealthState({ ...base, status: "broken" }, now)).toBe("failing");
     expect(deriveHealthState({ ...base, status: "paused" }, now)).toBe("paused");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Completeness audit fixes
+// ---------------------------------------------------------------------------
+
+async function inviteAndJoin(
+  h: Harness,
+  ownerCookie: string,
+  email: string,
+  role: "admin" | "member",
+): Promise<{ cookie: string; user: Json; org: Json }> {
+  const invited = await call(h, "POST", "/v1/team/invites", {
+    cookie: ownerCookie,
+    body: { email, role },
+  });
+  expect(invited.status).toBe(201);
+  return signIn(h, email);
+}
+
+describe("role matrix", () => {
+  test("member is read + backup-now only; admin manages; owner-only destructive", async () => {
+    const h = makeHarness();
+    const owner = await signIn(h, "ada@example.com");
+    const created = await createDatabase(h, owner.cookie);
+    const databaseId = String(created.body.id);
+    const backup = seedBackup(h, databaseId, String(owner.org.id), {
+      manifest: {
+        backupId: "x", wrappedDataKey: "SECRET-WRAPPED", objectKey: "secret/key",
+        postgresVersion: "16.4",
+      },
+    });
+    const admin = await inviteAndJoin(h, owner.cookie, "admin@example.com", "admin");
+    const member = await inviteAndJoin(h, owner.cookie, "mem@example.com", "member");
+
+    // Member: reads + backup-now work.
+    expect((await call(h, "GET", "/v1/databases", { cookie: member.cookie })).status).toBe(200);
+    const memberBackup = await call(h, "POST", `/v1/databases/${databaseId}/backup-now`, {
+      cookie: member.cookie,
+    });
+    expect(memberBackup.status).toBe(202);
+    // Member: everything else is 403.
+    for (const [method, path, body] of [
+      ["POST", "/v1/databases", { name: "x", connectionString: NEON_POOLER }],
+      ["POST", "/v1/databases/test-connection", { connectionString: NEON_POOLER }],
+      ["PATCH", `/v1/databases/${databaseId}`, { status: "paused" }],
+      ["PUT", `/v1/databases/${databaseId}/policy`, { verificationMode: "sampled" }],
+      ["POST", "/v1/storage-targets", { kind: "managed" }],
+      ["POST", "/v1/webhooks", { url: "https://example.com/hook" }],
+      ["PATCH", "/v1/org", { name: "Nope" }],
+      ["DELETE", `/v1/databases/${databaseId}`],
+      ["POST", `/v1/backups/${String(backup.id)}/download`],
+      ["POST", `/v1/backups/${String(backup.id)}/restore`,
+        { targetConnectionString: "postgres://u:p@db.example.com/app?sslmode=require" }],
+      ["GET", `/v1/backups/${String(backup.id)}/manifest`],
+    ] as Array<[string, string, unknown?]>) {
+      const reply = await call(h, method, path, {
+        cookie: member.cookie, ...(body ? { body } : {}),
+      });
+      expect(reply.status).toBe(403);
+    }
+    // Backup serializer never leaks wrappedDataKey/objectKey.
+    const detail = await call(h, "GET", `/v1/backups/${String(backup.id)}`, {
+      cookie: member.cookie,
+    });
+    expect(JSON.stringify(detail.body)).not.toContain("SECRET-WRAPPED");
+    expect(JSON.stringify(detail.body)).not.toContain("secret/key");
+    expect(detail.body.objectKey).toBeUndefined();
+
+    // Admin: manage yes, owner-only no.
+    expect((await call(h, "PATCH", `/v1/databases/${databaseId}`, {
+      cookie: admin.cookie, body: { status: "paused" },
+    })).status).toBe(200);
+    expect((await call(h, "PATCH", `/v1/databases/${databaseId}`, {
+      cookie: admin.cookie, body: { status: "watching" },
+    })).status).toBe(200);
+    for (const [method, path, body] of [
+      ["PATCH", "/v1/org", { name: "Nope" }],
+      ["DELETE", `/v1/databases/${databaseId}`],
+      ["POST", `/v1/backups/${String(backup.id)}/download`],
+      ["GET", `/v1/backups/${String(backup.id)}/manifest`],
+      ["POST", "/v1/team/invites", { email: "boss@example.com", role: "admin" }],
+    ] as Array<[string, string, unknown?]>) {
+      const reply = await call(h, method, path, {
+        cookie: admin.cookie, ...(body ? { body } : {}),
+      });
+      expect(reply.status).toBe(403);
+    }
+    // Admin can invite a member; owner can download + manifest.
+    expect((await call(h, "POST", "/v1/team/invites", {
+      cookie: admin.cookie, body: { email: "newmem@example.com", role: "member" },
+    })).status).toBe(201);
+    const manifest = await call(h, "GET", `/v1/backups/${String(backup.id)}/manifest`, {
+      cookie: owner.cookie,
+    });
+    expect(manifest.status).toBe(200);
+    expect(rec(manifest.body.manifest).wrappedDataKey).toBe("SECRET-WRAPPED");
+    expect(manifest.headers.get("cache-control")).toContain("no-store");
+  });
+
+  test("admin cannot revoke an admin invite or remove an admin", async () => {
+    const h = makeHarness();
+    const owner = await signIn(h, "ada@example.com");
+    const admin = await inviteAndJoin(h, owner.cookie, "admin@example.com", "admin");
+    const invited = await call(h, "POST", "/v1/team/invites", {
+      cookie: owner.cookie, body: { email: "boss2@example.com", role: "admin" },
+    });
+    const inviteId = String(rec(invited.body.invite).id);
+    const revoke = await call(h, "DELETE", `/v1/team/invites/${inviteId}`, {
+      cookie: admin.cookie,
+    });
+    expect(revoke.status).toBe(403);
+    const remove = await call(h, "DELETE", `/v1/team/members/${String(admin.user.id)}`, {
+      cookie: admin.cookie,
+    });
+    expect(remove.status).toBe(400); // self-removal guard fires first
+  });
+});
+
+describe("SSRF + transport guards", () => {
+  test("private hosts and weak sslmode are rejected at create/webhook/storage", async () => {
+    const h = makeHarness();
+    const { cookie } = await signIn(h, "ada@example.com");
+    for (const connectionString of [
+      "postgres://u:p@127.0.0.1:5432/db?sslmode=require",
+      "postgres://u:p@169.254.169.254/db?sslmode=require",
+      "postgres://u:p@db.example.com/db?sslmode=disable",
+      "postgres://u:p@db.example.com/db",
+      "postgres://u:p@db.example.com/db?sslmode=require&host=10.0.0.1",
+    ]) {
+      const reply = await call(h, "POST", "/v1/databases", {
+        cookie, body: { name: "x", connectionString },
+      });
+      expect(reply.status).toBe(400);
+    }
+    expect(h.db.tables.databases).toHaveLength(0);
+    const hook = await call(h, "POST", "/v1/webhooks", {
+      cookie, body: { url: "https://169.254.169.254/latest/meta-data" },
+    });
+    expect(hook.status).toBe(400);
+    const storage = await call(h, "POST", "/v1/storage-targets", {
+      cookie,
+      body: {
+        kind: "byo", bucket: "b", endpoint: "http://s3.example.com",
+        accessKeyId: "k", secretAccessKey: "s",
+      },
+    });
+    expect(storage.status).toBe(400);
+    const storagePrivate = await call(h, "POST", "/v1/storage-targets", {
+      cookie,
+      body: {
+        kind: "byo", bucket: "b", endpoint: "https://10.0.0.5:9000",
+        accessKeyId: "k", secretAccessKey: "s",
+      },
+    });
+    expect(storagePrivate.status).toBe(400);
+  });
+
+  test("allow-private flag permits seeded preview hosts", async () => {
+    const h = makeHarness({ SINTRY_ALLOW_PRIVATE_HOSTS: "1" });
+    const { cookie } = await signIn(h, "ada@example.com");
+    const reply = await call(h, "POST", "/v1/databases", {
+      cookie,
+      body: { name: "seeded", connectionString: "postgres://u:p@172.20.0.5:5432/app" },
+    });
+    expect(reply.status).toBe(201);
+  });
+});
+
+describe("CSRF, headers, body limit", () => {
+  test("cross-origin mutations are rejected; security headers present", async () => {
+    const h = makeHarness();
+    const { cookie } = await signIn(h, "ada@example.com");
+    const evil = await call(h, "PATCH", "/v1/org", {
+      cookie, body: { name: "Evil" },
+      headers: { origin: "https://evil.example.com", host: "app.example.com" },
+    });
+    expect(evil.status).toBe(403);
+    const fetchSite = await call(h, "PATCH", "/v1/org", {
+      cookie, body: { name: "Evil" },
+      headers: { "sec-fetch-site": "cross-site" },
+    });
+    expect(fetchSite.status).toBe(403);
+    const ok = await call(h, "GET", "/v1/me", { cookie });
+    expect(ok.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(ok.headers.get("content-security-policy")).toContain("frame-ancestors");
+    expect(ok.headers.get("referrer-policy")).toBeTruthy();
+    const big = await call(h, "POST", "/v1/auth/request-code", {
+      rawBody: JSON.stringify({ email: `${"a".repeat(70_000)}@example.com` }),
+    });
+    expect(big.status).toBe(413);
+  });
+});
+
+describe("invite expiry", () => {
+  test("expired invite is cleaned, re-invite works, sign-in gets a notice", async () => {
+    const h = makeHarness();
+    const owner = await signIn(h, "ada@example.com");
+    const invited = await call(h, "POST", "/v1/team/invites", {
+      cookie: owner.cookie, body: { email: "late@example.com", role: "member" },
+    });
+    expect(invited.status).toBe(201);
+    const row = h.db.tables.org_invites?.[0];
+    if (row) row.expires_at = new Date(Date.now() - 1000).toISOString();
+    // Sign-in with expired invite: own workspace + notice, no 500.
+    const code = await requestCode(h, "late@example.com");
+    const reply = await call(h, "POST", "/v1/auth/verify", {
+      body: { email: "late@example.com", code },
+    });
+    expect(reply.status).toBe(200);
+    expect(rec(reply.body.org).id).not.toBe(owner.org.id);
+    expect(String(reply.body.inviteNotice ?? "")).toContain("expired");
+    // Re-inviting someone else whose invite expired replaces it cleanly.
+    await call(h, "POST", "/v1/team/invites", {
+      cookie: owner.cookie, body: { email: "late2@example.com", role: "member" },
+    });
+    const row2 = (h.db.tables.org_invites ?? []).find((r) => r.email === "late2@example.com");
+    if (row2) row2.expires_at = new Date(Date.now() - 1000).toISOString();
+    const reinvite = await call(h, "POST", "/v1/team/invites", {
+      cookie: owner.cookie, body: { email: "late2@example.com", role: "admin" },
+    });
+    expect(reinvite.status).toBe(201);
+    expect(rec(reinvite.body.invite).role).toBe("admin");
+  });
+});
+
+describe("pagination + lifecycle endpoints", () => {
+  test("backups and audit paginate with nextCursor", async () => {
+    const h = makeHarness();
+    const { cookie, org } = await signIn(h, "ada@example.com");
+    const created = await createDatabase(h, cookie);
+    const databaseId = String(created.body.id);
+    for (let i = 0; i < 5; i++) {
+      seedBackup(h, databaseId, String(org.id), {
+        created_at: new Date(Date.now() - i * 60_000).toISOString(),
+      });
+    }
+    const page1 = await call(h, "GET", `/v1/databases/${databaseId}/backups?limit=2`, { cookie });
+    expect(arr(page1.body.backups)).toHaveLength(2);
+    expect(typeof page1.body.nextCursor).toBe("string");
+    const page2 = await call(
+      h, "GET",
+      `/v1/databases/${databaseId}/backups?limit=2&cursor=${encodeURIComponent(String(page1.body.nextCursor))}`,
+      { cookie },
+    );
+    expect(arr(page2.body.backups)).toHaveLength(2);
+    const ids = new Set([
+      ...arr(page1.body.backups).map((b) => b.id),
+      ...arr(page2.body.backups).map((b) => b.id),
+    ]);
+    expect(ids.size).toBe(4);
+    const bad = await call(h, "GET", `/v1/databases/${databaseId}/backups?cursor=garbage`, { cookie });
+    expect(bad.status).toBe(400);
+    const audit = await call(h, "GET", "/v1/audit-events?limit=1", { cookie });
+    expect(arr(audit.body.auditEvents)).toHaveLength(1);
+    expect(typeof audit.body.nextCursor).toBe("string");
+  });
+
+  test("connection rotation, storage patch/delete, webhook test, alert ack/resolve, job status", async () => {
+    const h = makeHarness();
+    const { cookie, org } = await signIn(h, "ada@example.com");
+    const created = await createDatabase(h, cookie);
+    const databaseId = String(created.body.id);
+
+    const rotated = await call(h, "PATCH", `/v1/databases/${databaseId}`, {
+      cookie,
+      body: {
+        connectionString:
+          "postgres://sintry_backup:new-pw@db2.example.com:5432/app?sslmode=require",
+      },
+    });
+    expect(rotated.status).toBe(200);
+    const stored = h.db.tables.databases?.[0];
+    expect(await decryptString(MASTER_KEY, String(stored?.connection_string_encrypted)))
+      .toContain("db2.example.com");
+    expect((h.db.tables.audit_events ?? []).map((a) => a.action))
+      .toContain("database.connection_rotated");
+
+    // Storage: create BYO, patch name, delete blocked while in use.
+    const byo = await call(h, "POST", "/v1/storage-targets", {
+      cookie,
+      body: {
+        kind: "byo", name: "Mine", bucket: "my-bucket",
+        endpoint: "https://s3.example.com", accessKeyId: "k1", secretAccessKey: "s1",
+      },
+    });
+    expect(byo.status).toBe(201);
+    const patchedStorage = await call(h, "PATCH", `/v1/storage-targets/${String(byo.body.id)}`, {
+      cookie, body: { name: "Renamed" },
+    });
+    expect(patchedStorage.status).toBe(200);
+    expect(patchedStorage.body.name).toBe("Renamed");
+    await call(h, "PATCH", `/v1/databases/${databaseId}`, {
+      cookie, body: { storageTargetId: String(byo.body.id) },
+    });
+    const blocked = await call(h, "DELETE", `/v1/storage-targets/${String(byo.body.id)}`, { cookie });
+    expect(blocked.status).toBe(409);
+
+    // Webhook test delivery.
+    const hook = await call(h, "POST", "/v1/webhooks", {
+      cookie, body: { url: "https://example.com/hook", events: ["alert.opened"] },
+    });
+    expect(hook.status).toBe(201);
+    const tested = await call(h, "POST", `/v1/webhooks/${String(hook.body.id)}/test`, { cookie });
+    expect(tested.status).toBe(200);
+    expect(tested.body.ok).toBe(true);
+
+    // Alert ack + resolve.
+    const alert = h.db.seed("alerts", {
+      id: crypto.randomUUID(), org_id: org.id, database_id: databaseId,
+      rule: "backup_overdue", status: "open", message: "overdue",
+      channels_notified: [], opened_at: new Date().toISOString(), resolved_at: null,
+    });
+    const acked = await call(h, "POST", `/v1/alerts/${String(alert.id)}/ack`, { cookie });
+    expect(acked.status).toBe(200);
+    expect(acked.body.status).toBe("acknowledged");
+    const resolved = await call(h, "POST", `/v1/alerts/${String(alert.id)}/resolve`, { cookie });
+    expect(resolved.status).toBe(200);
+    expect(resolved.body.status).toBe("resolved");
+
+    // Job status is org-scoped and hides payload secrets.
+    const jobId = String(created.body.firstBackupJobId);
+    const job = await call(h, "GET", `/v1/jobs/${jobId}`, { cookie });
+    expect(job.status).toBe(200);
+    expect(job.body.kind).toBe("backup");
+    expect(JSON.stringify(job.body)).not.toContain("targetConnectionStringEncrypted");
+    const other = await signIn(h, "bob@example.com");
+    expect((await call(h, "GET", `/v1/jobs/${jobId}`, { cookie: other.cookie })).status).toBe(404);
+  });
+
+  test("paused backup-now, retention all-zero, interval floor cross-check", async () => {
+    const h = makeHarness();
+    const { cookie } = await signIn(h, "ada@example.com");
+    const created = await createDatabase(h, cookie);
+    const databaseId = String(created.body.id);
+    await call(h, "PATCH", `/v1/databases/${databaseId}`, {
+      cookie, body: { status: "paused" },
+    });
+    const paused = await call(h, "POST", `/v1/databases/${databaseId}/backup-now`, { cookie });
+    expect(paused.status).toBe(409);
+    const zero = await call(h, "PUT", `/v1/databases/${databaseId}/policy`, {
+      cookie,
+      body: { retention: { keepAllHours: 0, dailyDays: 0, weeklyWeeks: 0, monthlyMonths: 0 } },
+    });
+    expect(zero.status).toBe(400);
+    const floor = await call(h, "PUT", `/v1/databases/${databaseId}/policy`, {
+      cookie, body: { intervalFloorMinutes: 10080 },
+    });
+    expect(floor.status).toBe(400);
   });
 });

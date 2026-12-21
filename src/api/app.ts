@@ -10,8 +10,12 @@ import {
 import { managedStorageConfigured, type Env } from "../env.ts";
 import { parseConnectionString } from "../connection.ts";
 import { decryptString, encryptString } from "../crypto/index.ts";
-import { enqueue } from "../queue/index.ts";
+import { enqueue, enqueueIfAbsent } from "../queue/index.ts";
+import { validateHttpUrlTarget } from "../ssrf.ts";
+import { decodeCursor, pageOf, type Cursor } from "../pagination.ts";
+import { deliverWebhook } from "../webhooks.ts";
 import { S3Storage } from "../storage/index.ts";
+import { allowedOrigins, sessionCookieOptions } from "../deploy-config.ts";
 
 /**
  * Sintry HTTP API (Cloudflare Workers / Bun dev). Routes under /v1.
@@ -39,6 +43,7 @@ type Variables = {
   userId: string;
   orgId: string;
   email: string;
+  name: string | null;
   role: string;
 };
 type AppContext = Context<{ Variables: Variables }>;
@@ -176,12 +181,21 @@ export function deriveHealthState(input: HealthInputs, now: Date = new Date()): 
 // ---------------------------------------------------------------------------
 
 type OrgRow = { id: string; name: string; plan: string };
-type UserRow = { id: string; org_id: string; email: string; role: string };
+type UserRow = {
+  id: string; org_id: string; email: string; name: string | null; role: string;
+  last_login_at?: string | Date | null; created_at?: string | Date;
+};
+type InviteRow = {
+  id: string; org_id: string; email: string; role: string; status: string;
+  invited_by: string | null; expires_at: string | Date;
+  created_at: string | Date;
+};
 type SessionRow = {
   session_id: string;
   user_id: string;
   org_id: string;
   email: string;
+  name: string | null;
   role: string;
 };
 type DatabaseRow = {
@@ -201,6 +215,8 @@ type DatabaseRow = {
   last_verified_at: string | Date | null;
   last_verification_status: string | null;
   has_open_alert: boolean;
+  last_error?: string | null;
+  created_at?: string | Date;
 };
 type StorageTargetRow = {
   id: string;
@@ -233,6 +249,7 @@ type BackupRow = {
   database_name?: string;
   storage_target_id?: string | null;
   connection_string_encrypted?: string;
+  created_at?: string | Date;
 };
 type VerificationRow = {
   id: string;
@@ -243,6 +260,7 @@ type VerificationRow = {
   duration_ms: number | string | null;
   check_results: unknown;
   error: string | null;
+  created_at?: string | Date;
 };
 type AlertRow = {
   id: string;
@@ -255,11 +273,16 @@ type AlertRow = {
   message: string | null;
   channels_notified: unknown;
 };
-type WebhookRow = { id: string; org_id: string; url: string; created_at: string | Date };
+type WebhookRow = {
+  id: string; org_id: string; url: string; created_at: string | Date;
+  secret_encrypted?: string | null; events?: unknown; enabled?: boolean;
+  last_delivered_at?: string | Date | null; last_error?: string | null;
+};
 type AuditRow = {
   id: string;
   org_id: string;
   actor_user_id: string | null;
+  actor_email?: string | null;
   action: string;
   target_type: string | null;
   target_id: string | null;
@@ -294,6 +317,7 @@ function serializeDatabase(row: DatabaseRow) {
     lastVerifiedBackupAt: toIso(row.last_verified_at),
     lastDumpDurationMs: toNumberOrNull(row.last_dump_duration_ms),
     sizeBytes: toNumberOrNull(row.measured_size_bytes),
+    lastError: row.last_error ?? null,
   };
 }
 
@@ -319,7 +343,25 @@ function serializePolicy(row: PolicyRow) {
   };
 }
 
+/**
+ * Backup serializer with a manifest allowlist: wrappedDataKey and objectKey
+ * never leave the API here (owner-only /manifest returns the full manifest
+ * for the decrypt exit path).
+ */
 function serializeBackup(row: BackupRow) {
+  const raw = parseJsonColumn(row.manifest);
+  const m = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
+  const manifest = raw === null ? null : {
+    backupId: m.backupId ?? null,
+    databaseId: m.databaseId ?? null,
+    startedAt: m.startedAt ?? null,
+    finishedAt: m.finishedAt ?? null,
+    sizeBytes: m.sizeBytes ?? null,
+    sha256: m.sha256 ?? null,
+    postgresVersion: m.postgresVersion ?? null,
+    schemaFingerprint: m.schemaFingerprint ?? null,
+    durationMs: m.durationMs ?? null,
+  };
   return {
     id: row.id,
     databaseId: row.database_id,
@@ -328,8 +370,7 @@ function serializeBackup(row: BackupRow) {
     finishedAt: toIso(row.finished_at),
     sizeBytes: toNumberOrNull(row.size_bytes),
     sha256: row.sha256,
-    objectKey: row.object_key,
-    manifest: parseJsonColumn(row.manifest),
+    manifest,
     error: row.error,
   };
 }
@@ -355,6 +396,10 @@ const verifySchema = z
   .object({ email: emailSchema, code: z.string().regex(/^\d{6}$/, "Enter the 6-digit code from your email.") })
   .strict();
 const patchOrgSchema = z.object({ name: z.string().trim().min(1).max(120) }).strict();
+const patchMeSchema = z.object({ name: z.string().trim().min(1).max(80) }).strict();
+const createInviteSchema = z
+  .object({ email: emailSchema, role: z.enum(["admin", "member"]).default("member") })
+  .strict();
 const testConnectionSchema = z
   .object({ connectionString: z.string().trim().min(1).max(2048) })
   .strict();
@@ -372,6 +417,7 @@ const patchDatabaseSchema = z
     intervalMinutes: intervalSchema.optional(),
     storageTargetId: uuidSchema.optional(),
     status: z.enum(["watching", "paused"]).optional(),
+    connectionString: z.string().trim().min(1).max(2048).optional(),
   })
   .strict()
   .refine((v) => Object.keys(v).length > 0, "Nothing to update.");
@@ -405,21 +451,44 @@ const restoreSchema = z
     confirmDatabaseName: z.string().trim().min(1).max(255).optional(),
   })
   .strict();
+const webhookEventSchema = z.enum(["alert.opened", "alert.resolved", "webhook.test"]);
 const createWebhookSchema = z
   .object({
-    url: z
-      .string()
-      .trim()
-      .url()
-      .max(2048)
-      .refine((v) => v.startsWith("https://"), "Webhook URLs must use https."),
+    url: z.string().trim().url().max(2048),
+    events: z.array(webhookEventSchema).max(3).optional(),
   })
   .strict();
+const patchStorageTargetSchema = z
+  .object({
+    name: z.string().trim().min(1).max(120).optional(),
+    bucket: z.string().trim().min(1).max(255).optional(),
+    endpoint: z.string().trim().url().max(2048).optional(),
+    region: z.string().trim().min(1).max(64).optional(),
+    accessKeyId: z.string().min(1).max(512).optional(),
+    secretAccessKey: z.string().min(1).max(512).optional(),
+  })
+  .strict()
+  .refine((v) => Object.keys(v).length > 0, "Nothing to update.")
+  .refine(
+    (v) => (v.accessKeyId === undefined) === (v.secretAccessKey === undefined),
+    "accessKeyId and secretAccessKey must be updated together.",
+  );
+
+export const MAX_BODY_BYTES = 64 * 1024;
 
 async function parseBody<T>(c: AppContext, schema: z.ZodType<T>): Promise<T> {
   let raw: unknown;
+  let text: string;
   try {
-    raw = await c.req.json();
+    text = await c.req.text();
+  } catch {
+    throw new SintryError("invalid_json", "Request body must be valid JSON.", 400);
+  }
+  if (new TextEncoder().encode(text).byteLength > MAX_BODY_BYTES) {
+    throw new SintryError("body_too_large", "Request body is too large (64KB limit).", 413);
+  }
+  try {
+    raw = JSON.parse(text) as unknown;
   } catch {
     throw new SintryError("invalid_json", "Request body must be valid JSON.", 400);
   }
@@ -442,6 +511,13 @@ function paramId(c: AppContext, name = "id"): string {
   return result.data;
 }
 
+function safeHost(url: string): string | null {
+  try { return new URL(url).host; } catch { return null; }
+}
+function safeProtocol(url: string): string | null {
+  try { return new URL(url).protocol.replace(":", ""); } catch { return null; }
+}
+
 function clientIp(c: AppContext): string | null {
   const cf = c.req.header("cf-connecting-ip");
   if (cf) return cf;
@@ -456,7 +532,7 @@ function clientIp(c: AppContext): string | null {
 const DATABASE_SELECT = `
   SELECT d.id, d.org_id, d.name, d.provider, d.postgres_version,
          d.interval_minutes, d.status, d.storage_target_id,
-         d.last_backup_at, d.last_dump_duration_ms, d.measured_size_bytes,
+         d.last_backup_at, d.last_dump_duration_ms, d.measured_size_bytes, d.last_error,
          (SELECT b.status FROM backups b WHERE b.database_id = d.id
            ORDER BY b.created_at DESC LIMIT 1) AS last_backup_status,
          (SELECT b.finished_at FROM backups b
@@ -470,7 +546,7 @@ const DATABASE_SELECT = `
            WHERE b.database_id = d.id AND v.status IN ('passed', 'failed')
            ORDER BY v.created_at DESC LIMIT 1) AS last_verification_status,
          EXISTS (SELECT 1 FROM alerts a
-           WHERE a.database_id = d.id AND a.status = 'open') AS has_open_alert
+           WHERE a.database_id = d.id AND a.status IN ('open', 'acknowledged')) AS has_open_alert
     FROM databases d`;
 
 export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
@@ -502,6 +578,133 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
         JSON.stringify(metadata),
       ],
     );
+  }
+
+  /** Best-effort transactional email; returns whether it was sent. */
+  async function sendEmail(to: string, subject: string, text: string): Promise<boolean> {
+    if (!env.EMAIL_PROVIDER_API_KEY || !env.ALERT_FROM_EMAIL) return false;
+    try {
+      const res = await fetchFn("https://api.resend.com/emails", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${env.EMAIL_PROVIDER_API_KEY}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ from: env.ALERT_FROM_EMAIL, to: [to], subject, text }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!res.ok) console.error("email send failed", res.status);
+      return res.ok;
+    } catch {
+      console.error("email send failed", "network");
+      return false;
+    }
+  }
+
+  function serializeMember(row: UserRow, youId: string) {
+    return {
+      id: row.id,
+      email: row.email,
+      name: row.name ?? null,
+      role: row.role,
+      lastLoginAt: toIso(row.last_login_at ?? null),
+      createdAt: toIso(row.created_at ?? null),
+      isYou: row.id === youId,
+    };
+  }
+
+  function serializeInvite(row: InviteRow) {
+    return {
+      id: row.id,
+      email: row.email,
+      role: row.role,
+      status: row.status,
+      expiresAt: toIso(row.expires_at),
+      createdAt: toIso(row.created_at),
+    };
+  }
+
+  /**
+   * Role matrix (server-side, every mutation):
+   * - member: read everything + backup-now + own profile.
+   * - admin:  + connect/patch databases, policy, storage, webhooks,
+   *           invite/revoke/remove members, ack/resolve alerts.
+   * - owner:  + restore, download, manifest, delete database, rename org,
+   *           invite/revoke/remove admins.
+   */
+  const ROLE_RANK: Record<string, number> = { member: 1, admin: 2, owner: 3 };
+  function requireRole(c: AppContext, min: "admin" | "owner", what: string): void {
+    if ((ROLE_RANK[c.get("role")] ?? 0) < (ROLE_RANK[min] ?? 99)) {
+      throw new SintryError(
+        "forbidden",
+        min === "owner"
+          ? `Only the workspace owner can ${what}.`
+          : `Only workspace owners and admins can ${what}.`,
+        403,
+      );
+    }
+  }
+  function requireTeamManager(c: AppContext): void {
+    requireRole(c, "admin", "manage the team");
+  }
+
+  /**
+   * In-memory cooldowns for expensive/abusable actions (test-connection,
+   * storage test, download, webhook test). Per-instance only: on Workers
+   * each isolate has its own map, so this blunts bursts rather than being
+   * a hard global limit. Durable limits (caps, dedupe, login codes) are
+   * enforced in Postgres.
+   */
+  const cooldowns = new Map<string, number>();
+  function checkCooldown(key: string, windowMs: number, what: string): void {
+    const now = Date.now();
+    const last = cooldowns.get(key) ?? 0;
+    if (now - last < windowMs) {
+      throw new SintryError(
+        "rate_limited",
+        `Slow down: ${what} was just run. Wait a few seconds and try again.`,
+        429,
+      );
+    }
+    cooldowns.set(key, now);
+    if (cooldowns.size > 5000) {
+      for (const [k, v] of cooldowns) if (now - v > 60_000) cooldowns.delete(k);
+    }
+  }
+
+  async function countRows(sql: string, params: unknown[]): Promise<number> {
+    const rows = await db.query<{ count: number }>(sql, params);
+    return rows[0]?.count ?? 0;
+  }
+
+  /** Strict connection-string parse honoring the preview flag. */
+  function parseStrict(connectionString: string) {
+    return parseConnectionString(connectionString, {
+      enforce: true,
+      allowPrivateHosts: env.SINTRY_ALLOW_PRIVATE_HOSTS,
+    });
+  }
+
+  function pageParams(
+    c: AppContext,
+    defaultLimit = 50,
+    maxLimit = 100,
+  ): { limit: number; cursor: Cursor | null } {
+    const limitParam = c.req.query("limit");
+    const limitResult = z.coerce.number().int().min(1).max(maxLimit)
+      .safeParse(limitParam ?? defaultLimit);
+    if (!limitResult.success) {
+      throw new SintryError(
+        "validation_error",
+        `limit: must be a whole number from 1 to ${maxLimit}`,
+        400,
+      );
+    }
+    const cursorParam = c.req.query("cursor");
+    return {
+      limit: limitResult.data,
+      cursor: cursorParam ? decodeCursor(cursorParam) : null,
+    };
   }
 
   async function getOrg(orgId: string): Promise<OrgRow> {
@@ -567,12 +770,30 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
    * targets fall back to the STORAGE_* env credentials.
    */
   async function storageFor(target: StorageTargetRow): Promise<S3Storage> {
-    const bucket = target.bucket ?? env.STORAGE_BUCKET;
-    const endpoint = target.endpoint ?? env.STORAGE_ENDPOINT;
-    const region = target.region ?? env.STORAGE_REGION;
-    let accessKeyId = env.STORAGE_ACCESS_KEY_ID;
-    let secretAccessKey = env.STORAGE_SECRET_ACCESS_KEY;
-    if (target.credentials_encrypted) {
+    // Kind check: managed credentials from env must never be sent to a BYO
+    // endpoint, and BYO targets must never fall back to env credentials.
+    let bucket: string | undefined;
+    let endpoint: string | undefined;
+    let region: string | undefined;
+    let accessKeyId: string | undefined;
+    let secretAccessKey: string | undefined;
+    if (target.kind === "managed") {
+      bucket = env.STORAGE_BUCKET;
+      endpoint = env.STORAGE_ENDPOINT;
+      region = env.STORAGE_REGION ?? target.region ?? undefined;
+      accessKeyId = env.STORAGE_ACCESS_KEY_ID;
+      secretAccessKey = env.STORAGE_SECRET_ACCESS_KEY;
+    } else {
+      bucket = target.bucket ?? undefined;
+      endpoint = target.endpoint ?? undefined;
+      region = target.region ?? undefined;
+      if (!target.credentials_encrypted) {
+        throw new SintryError(
+          "storage_credentials_invalid",
+          "That storage target has no stored credentials. Re-enter the bucket credentials.",
+          400,
+        );
+      }
       const plain = await decryptString(env.SINTRY_MASTER_KEY, target.credentials_encrypted);
       const creds = z
         .object({ accessKeyId: z.string().min(1), secretAccessKey: z.string().min(1) })
@@ -594,6 +815,10 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
         400,
       );
     }
+    validateHttpUrlTarget(endpoint, {
+      allowPrivateHosts: env.SINTRY_ALLOW_PRIVATE_HOSTS,
+      label: "Storage endpoint",
+    });
     return new S3Storage(
       { endpoint, bucket, accessKeyId, secretAccessKey, ...(region ? { region } : {}) },
       fetchFn,
@@ -634,6 +859,79 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
     c.json({ error: { code: "not_found", message: "That route does not exist." } }, 404),
   );
 
+  // -- CORS (split deploy: frontend origin -> api subdomain) ------------------
+  // Exact-origin allowlist only (APP_URL + CORS_ALLOWED_ORIGINS), credentialed.
+  // Runs before CSRF/auth so preflights and error responses carry the headers.
+  const corsOrigins = allowedOrigins(env);
+  app.use("*", async (c, next: Next) => {
+    const origin = c.req.header("origin");
+    const allowed = origin !== undefined && corsOrigins.has(origin);
+    if (c.req.method.toUpperCase() === "OPTIONS" && origin) {
+      if (!allowed) return c.body(null, 403);
+      return new Response(null, {
+        status: 204,
+        headers: {
+          "access-control-allow-origin": origin,
+          "access-control-allow-credentials": "true",
+          "access-control-allow-methods": "GET, POST, PATCH, PUT, DELETE, OPTIONS",
+          "access-control-allow-headers": "content-type",
+          "access-control-max-age": "86400",
+          vary: "Origin",
+        },
+      });
+    }
+    await next();
+    if (allowed && origin) {
+      c.header("access-control-allow-origin", origin);
+      c.header("access-control-allow-credentials", "true");
+      c.header("vary", "Origin");
+    }
+  });
+
+  // -- security headers, CSRF, body size --------------------------------------
+  app.use("*", async (c, next: Next) => {
+    const method = c.req.method.toUpperCase();
+    if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
+      const fetchSite = c.req.header("sec-fetch-site");
+      if (fetchSite && !["same-origin", "same-site", "none"].includes(fetchSite)) {
+        throw new SintryError("csrf_blocked", "Cross-site requests are not allowed.", 403);
+      }
+      const origin = c.req.header("origin");
+      if (origin) {
+        let originHost: string | null = null;
+        try { originHost = new URL(origin).host; } catch { originHost = null; }
+        const host = c.req.header("host");
+        if (!originHost || (originHost !== host && !corsOrigins.has(origin))) {
+          throw new SintryError("csrf_blocked", "Cross-origin requests are not allowed.", 403);
+        }
+      }
+      const contentLength = Number(c.req.header("content-length") ?? 0);
+      if (Number.isFinite(contentLength) && contentLength > MAX_BODY_BYTES) {
+        throw new SintryError("body_too_large", "Request body is too large (64KB limit).", 413);
+      }
+    }
+    await next();
+    c.header("x-content-type-options", "nosniff");
+    c.header("referrer-policy", "no-referrer");
+    c.header("x-frame-options", "DENY");
+    c.header("content-security-policy", "frame-ancestors 'none'; base-uri 'self'");
+    const proto = c.req.header("x-forwarded-proto")
+      ?? safeProtocol(c.req.url)
+      ?? (env.APP_URL ? safeProtocol(env.APP_URL) : null);
+    if (proto === "https") {
+      c.header("strict-transport-security", "max-age=31536000; includeSubDomains");
+    }
+    const path = new URL(c.req.url).pathname;
+    if (
+      path.startsWith("/v1/auth/") ||
+      path.endsWith("/download") ||
+      path.endsWith("/manifest") ||
+      (method === "POST" && path === "/v1/webhooks")
+    ) {
+      c.header("cache-control", "no-store");
+    }
+  });
+
   // -- health ------------------------------------------------------------------
 
   const health = async (c: AppContext) => {
@@ -660,44 +958,40 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
       message: "If that email can sign in, a 6-digit code is on its way. It expires in 10 minutes.",
     };
 
-    const recent = await db.query<{ count: number }>(
-      `SELECT count(*)::int AS count FROM login_codes
-        WHERE email = $1 AND created_at > $2`,
-      [email, new Date(now.getTime() - 60 * 60 * 1000).toISOString()],
-    );
-    if ((recent[0]?.count ?? 0) >= LOGIN_CODE_MAX_PER_HOUR) return c.json(generic);
-
     const code = randomLoginCode();
     const codeHash = await hmacHex(env.SESSION_SECRET, `login-code:${email}:${code}`);
-    await db.query(
-      `UPDATE login_codes SET consumed_at = $2 WHERE email = $1 AND consumed_at IS NULL`,
-      [email, now.toISOString()],
+    // One atomic statement: consume previous codes and insert the new one
+    // only if the hourly cap allows. Concurrent requests cannot both pass
+    // a read-then-write count check; the loser inserts nothing and gets
+    // the same generic response (no email sent).
+    const inserted = await db.query<{ id: string }>(
+      `WITH consumed AS (
+         UPDATE login_codes SET consumed_at = $2
+          WHERE email = $1 AND consumed_at IS NULL
+         RETURNING id
+       )
+       INSERT INTO login_codes (id, email, code_hash, expires_at)
+       SELECT $3::uuid, $1::text, $4::text, $5::timestamptz
+        WHERE (SELECT count(*) FROM login_codes
+                WHERE email = $1 AND created_at > $6) < $7::int
+       RETURNING id`,
+      [
+        email,
+        now.toISOString(),
+        crypto.randomUUID(),
+        codeHash,
+        new Date(now.getTime() + LOGIN_CODE_TTL_MS).toISOString(),
+        new Date(now.getTime() - 60 * 60 * 1000).toISOString(),
+        LOGIN_CODE_MAX_PER_HOUR,
+      ],
     );
-    await db.query(
-      `INSERT INTO login_codes (id, email, code_hash, expires_at) VALUES ($1, $2, $3, $4)`,
-      [crypto.randomUUID(), email, codeHash, new Date(now.getTime() + LOGIN_CODE_TTL_MS).toISOString()],
-    );
+    if (inserted.length === 0) return c.json(generic);
 
-    if (env.EMAIL_PROVIDER_API_KEY && env.ALERT_FROM_EMAIL) {
-      try {
-        const res = await fetchFn("https://api.resend.com/emails", {
-          method: "POST",
-          headers: {
-            authorization: `Bearer ${env.EMAIL_PROVIDER_API_KEY}`,
-            "content-type": "application/json",
-          },
-          body: JSON.stringify({
-            from: env.ALERT_FROM_EMAIL,
-            to: [email],
-            subject: "Your Sintry sign-in code",
-            text: `Your Sintry sign-in code is ${code}. It expires in 10 minutes. If you did not ask for this, you can ignore this email.`,
-          }),
-        });
-        if (!res.ok) console.error("login code email failed", res.status);
-      } catch {
-        console.error("login code email failed", "network");
-      }
-    }
+    await sendEmail(
+      email,
+      "Your Sintry sign-in code",
+      `Your Sintry sign-in code is ${code}. It expires in 10 minutes. If you did not ask for this, you can ignore this email.`,
+    );
     return c.json(generic);
   });
 
@@ -721,38 +1015,98 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
 
     const expectedHash = await hmacHex(env.SESSION_SECRET, `login-code:${email}:${code}`);
     if (!timingSafeEqual(expectedHash, loginCode.code_hash)) {
-      // Count the guess; burn the code after 5 wrong tries.
+      // Count the guess atomically; burn the code after 5 wrong tries.
+      // The attempts<5 + unconsumed guard means parallel guesses cannot
+      // each read attempts=4 and all slip through.
       await db.query(
         `UPDATE login_codes
             SET attempts = attempts + 1,
                 consumed_at = CASE WHEN attempts + 1 >= 5 THEN $2::timestamptz ELSE consumed_at END
-          WHERE id = $1`,
+          WHERE id = $1 AND attempts < 5 AND consumed_at IS NULL
+          RETURNING id`,
         [loginCode.id, now.toISOString()],
       );
+      const known = (
+        await db.query<UserRow>(
+          `SELECT id, org_id, email, name, role FROM users WHERE email = $1`, [email],
+        )
+      )[0];
+      if (known) {
+        await db.query(
+          `INSERT INTO audit_events
+             (id, org_id, actor_user_id, actor_type, action, target_type, target_id, ip, metadata)
+           VALUES ($1, $2, $3, 'user', 'auth.login_failed', 'user', $3, $4, $5::jsonb)`,
+          [crypto.randomUUID(), known.org_id, known.id, clientIp(c), JSON.stringify({})],
+        ).catch(() => {});
+      }
       throw invalid;
     }
-    await db.query(`UPDATE login_codes SET consumed_at = $2 WHERE id = $1`, [
-      loginCode.id,
-      now.toISOString(),
-    ]);
+    // Atomic claim: exactly one concurrent verify can consume the code.
+    const claimed = await db.query<{ id: string }>(
+      `UPDATE login_codes SET consumed_at = $2
+        WHERE id = $1 AND consumed_at IS NULL AND attempts < 5
+        RETURNING id`,
+      [loginCode.id, now.toISOString()],
+    );
+    if (claimed.length === 0) throw invalid;
 
-    // First login creates the user and their org (owner role).
+    // First login creates the user and their org (owner role) — unless a
+    // pending team invite for this email says otherwise, in which case the
+    // user joins the inviting org with the invited role.
     let user = (
-      await db.query<UserRow>(`SELECT id, org_id, email, role FROM users WHERE email = $1`, [email])
+      await db.query<UserRow>(`SELECT id, org_id, email, name, role FROM users WHERE email = $1`, [email])
     )[0];
+    let inviteNotice: string | undefined;
     if (!user) {
-      const orgId = crypto.randomUUID();
-      const localPart = (email.split("@")[0] ?? "").replace(/[^a-z0-9 _-]/gi, "").trim();
-      const orgName = localPart ? `${localPart}'s workspace` : "My workspace";
-      await db.query(`INSERT INTO orgs (id, name, plan) VALUES ($1, $2, 'free')`, [orgId, orgName]);
-      user = { id: crypto.randomUUID(), org_id: orgId, email, role: "owner" };
-      await db.query(`INSERT INTO users (id, org_id, email, role) VALUES ($1, $2, $3, $4)`, [
-        user.id,
-        user.org_id,
-        user.email,
-        user.role,
-      ]);
+      const invites = await db.query<InviteRow>(
+        `SELECT id, org_id, email, role, status, invited_by, expires_at, created_at
+           FROM org_invites WHERE email = $1 AND status = $2
+          ORDER BY created_at DESC LIMIT 1`,
+        [email, "pending"],
+      );
+      const invite = invites[0];
+      if (invite && new Date(invite.expires_at).getTime() <= now.getTime()) {
+        // Expired invite: clean it up and tell the user plainly instead of
+        // silently landing them in a fresh workspace.
+        await db.query(
+          `UPDATE org_invites SET status = $2 WHERE id = $1 AND status = $3`,
+          [invite.id, "expired", "pending"],
+        ).catch(() => {});
+        inviteNotice =
+          "That team invite had expired, so we created your own workspace. " +
+          "Ask the person who invited you to send a fresh invite.";
+      }
+      if (invite && new Date(invite.expires_at).getTime() > now.getTime()) {
+        user = { id: crypto.randomUUID(), org_id: invite.org_id, email, name: null, role: invite.role };
+        await db.query(`INSERT INTO users (id, org_id, email, role) VALUES ($1, $2, $3, $4)`, [
+          user.id, user.org_id, user.email, user.role,
+        ]);
+        await db.query(
+          `UPDATE org_invites SET status = $2, accepted_at = $3 WHERE id = $1`,
+          [invite.id, "accepted", now.toISOString()],
+        );
+        await db.query(
+          `INSERT INTO audit_events
+             (id, org_id, actor_user_id, actor_type, action, target_type, target_id, ip, metadata)
+           VALUES ($1, $2, $3, 'user', 'team.joined', 'user', $3, $4, $5::jsonb)`,
+          [crypto.randomUUID(), invite.org_id, user.id, clientIp(c),
+           JSON.stringify({ role: invite.role })],
+        );
+      } else {
+        const orgId = crypto.randomUUID();
+        const localPart = (email.split("@")[0] ?? "").replace(/[^a-z0-9 _-]/gi, "").trim();
+        const orgName = localPart ? `${localPart}'s workspace` : "My workspace";
+        await db.query(`INSERT INTO orgs (id, name, plan) VALUES ($1, $2, 'free')`, [orgId, orgName]);
+        user = { id: crypto.randomUUID(), org_id: orgId, email, name: null, role: "owner" };
+        await db.query(`INSERT INTO users (id, org_id, email, role) VALUES ($1, $2, $3, $4)`, [
+          user.id, user.org_id, user.email, user.role,
+        ]);
+      }
     }
+    await db.query(
+      `UPDATE users SET last_login_at = $2, email_verified_at = $2 WHERE id = $1`,
+      [user.id, now.toISOString()],
+    );
 
     const token = randomToken();
     const tokenHash = await hmacHex(env.SESSION_SECRET, `session:${token}`);
@@ -770,16 +1124,20 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
     );
     const signature = await hmacHex(env.SESSION_SECRET, `cookie:${token}`);
     setCookie(c, SESSION_COOKIE, `${token}.${signature}`, {
-      httpOnly: true,
-      path: "/",
-      sameSite: "Lax",
+      ...sessionCookieOptions(env),
       maxAge: SESSION_TTL_MS / 1000,
-      secure: !(env.APP_URL ?? "").startsWith("http://"),
     });
     const org = await getOrg(user.org_id);
+    await db.query(
+      `INSERT INTO audit_events
+         (id, org_id, actor_user_id, actor_type, action, target_type, target_id, ip, metadata)
+       VALUES ($1, $2, $3, 'user', 'auth.login', 'user', $3, $4, $5::jsonb)`,
+      [crypto.randomUUID(), user.org_id, user.id, clientIp(c), JSON.stringify({})],
+    ).catch(() => {});
     return c.json({
-      user: { id: user.id, email: user.email, role: user.role },
+      user: { id: user.id, email: user.email, name: user.name ?? null, role: user.role },
       org: { id: org.id, name: org.name, plan: org.plan },
+      ...(inviteNotice ? { inviteNotice } : {}),
     });
   });
 
@@ -788,9 +1146,27 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
     const token = cookie?.split(".")[0];
     if (token) {
       const tokenHash = await hmacHex(env.SESSION_SECRET, `session:${token}`);
+      const rows = await db.query<SessionRow>(
+        `SELECT s.id AS session_id, u.id AS user_id, u.org_id, u.email, u.name, u.role
+           FROM sessions s JOIN users u ON u.id = s.user_id
+          WHERE s.token_hash = $1 AND s.expires_at > $2 AND s.revoked_at IS NULL`,
+        [tokenHash, new Date().toISOString()],
+      ).catch(() => [] as SessionRow[]);
       await db.query(`DELETE FROM sessions WHERE token_hash = $1`, [tokenHash]);
+      const session = rows[0];
+      if (session) {
+        await db.query(
+          `INSERT INTO audit_events
+             (id, org_id, actor_user_id, actor_type, action, target_type, target_id, ip, metadata)
+           VALUES ($1, $2, $3, 'user', 'auth.logout', 'user', $3, $4, $5::jsonb)`,
+          [crypto.randomUUID(), session.org_id, session.user_id, clientIp(c), JSON.stringify({})],
+        ).catch(() => {});
+      }
     }
-    deleteCookie(c, SESSION_COOKIE, { path: "/" });
+    deleteCookie(c, SESSION_COOKIE, {
+      path: "/",
+      ...(env.SESSION_COOKIE_DOMAIN ? { domain: env.SESSION_COOKIE_DOMAIN } : {}),
+    });
     return c.json({ message: "Signed out." });
   });
 
@@ -809,7 +1185,7 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
 
     const tokenHash = await hmacHex(env.SESSION_SECRET, `session:${token}`);
     const rows = await db.query<SessionRow>(
-      `SELECT s.id AS session_id, u.id AS user_id, u.org_id, u.email, u.role
+      `SELECT s.id AS session_id, u.id AS user_id, u.org_id, u.email, u.name, u.role
          FROM sessions s
          JOIN users u ON u.id = s.user_id
         WHERE s.token_hash = $1 AND s.expires_at > $2 AND s.revoked_at IS NULL`,
@@ -820,6 +1196,7 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
     c.set("userId", session.user_id);
     c.set("orgId", session.org_id);
     c.set("email", session.email);
+    c.set("name", session.name ?? null);
     c.set("role", session.role);
     await next();
   });
@@ -829,7 +1206,7 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
   app.get("/v1/me", async (c) => {
     const org = await getOrg(c.get("orgId"));
     return c.json({
-      user: { id: c.get("userId"), email: c.get("email"), role: c.get("role") },
+      user: { id: c.get("userId"), email: c.get("email"), name: c.get("name"), role: c.get("role") },
       org: { id: org.id, name: org.name, plan: org.plan },
     });
   });
@@ -840,6 +1217,7 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
   });
 
   app.patch("/v1/org", async (c) => {
+    requireRole(c, "owner", "rename the workspace");
     const { name } = await parseBody(c, patchOrgSchema);
     const rows = await db.query<OrgRow>(
       `UPDATE orgs SET name = $2 WHERE id = $1 RETURNING id, name, plan`,
@@ -847,14 +1225,202 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
     );
     const org = rows[0];
     if (!org) throw notFound("Organisation");
+    await audit(c, "org.renamed", "org", org.id, { name });
     return c.json({ id: org.id, name: org.name, plan: org.plan });
+  });
+
+  app.patch("/v1/me", async (c) => {
+    const { name } = await parseBody(c, patchMeSchema);
+    const rows = await db.query<UserRow>(
+      `UPDATE users SET name = $2 WHERE id = $1 AND org_id = $3
+        RETURNING id, org_id, email, name, role`,
+      [c.get("userId"), name, c.get("orgId")],
+    );
+    const user = rows[0];
+    if (!user) throw notFound("User");
+    const org = await getOrg(c.get("orgId"));
+    return c.json({
+      user: { id: user.id, email: user.email, name: user.name ?? null, role: user.role },
+      org: { id: org.id, name: org.name, plan: org.plan },
+    });
+  });
+
+  // -- team ----------------------------------------------------------------------
+  // Members are users rows in the org. Invites pre-authorise an email to
+  // join with a role; signing in with that email accepts (see auth verify).
+
+  app.get("/v1/team", async (c) => {
+    await db.query(
+      `UPDATE org_invites SET status = $3
+        WHERE org_id = $1 AND status = $2 AND expires_at <= $4`,
+      [c.get("orgId"), "pending", "expired", new Date().toISOString()],
+    ).catch(() => {});
+    const members = await db.query<UserRow>(
+      `SELECT id, org_id, email, name, role, last_login_at, created_at
+         FROM users WHERE org_id = $1 ORDER BY created_at ASC LIMIT 200`,
+      [c.get("orgId")],
+    );
+    const invites = await db.query<InviteRow>(
+      `SELECT id, org_id, email, role, status, invited_by, expires_at, created_at
+         FROM org_invites WHERE org_id = $1 AND status = $2
+        ORDER BY created_at DESC LIMIT 100`,
+      [c.get("orgId"), "pending"],
+    );
+    return c.json({
+      members: members.map((row) => serializeMember(row, c.get("userId"))),
+      invites: invites
+        .filter((row) => new Date(row.expires_at).getTime() > Date.now())
+        .map(serializeInvite),
+    });
+  });
+
+  app.post("/v1/team/invites", async (c) => {
+    requireTeamManager(c);
+    const body = await parseBody(c, createInviteSchema);
+    const inviteRole = body.role ?? "member";
+    if (inviteRole === "admin" && c.get("role") !== "owner") {
+      throw new SintryError("forbidden", "Only the workspace owner can invite an admin.", 403);
+    }
+    const existing = await db.query<UserRow>(
+      `SELECT id, org_id, email, name, role FROM users WHERE email = $1`, [body.email],
+    );
+    if (existing[0]) {
+      throw new SintryError(
+        "already_member",
+        existing[0].org_id === c.get("orgId")
+          ? "That email is already on your team."
+          : "That email already has a Sintry account in another workspace.",
+        409,
+      );
+    }
+    // Expired pending invites are cleaned first so they never block a
+    // fresh invite (unique pending-per-email index) or 500 the request.
+    await db.query(
+      `UPDATE org_invites SET status = $3
+        WHERE email = $1 AND status = $2 AND expires_at <= $4`,
+      [body.email, "pending", "expired", new Date().toISOString()],
+    ).catch(() => {});
+    const pending = await db.query<InviteRow>(
+      `SELECT id, org_id, email, role, status, invited_by, expires_at, created_at
+         FROM org_invites WHERE email = $1 AND status = $2
+        ORDER BY created_at DESC LIMIT 1`,
+      [body.email, "pending"],
+    );
+    const isReinvite = Boolean(pending[0] && pending[0].org_id === c.get("orgId"));
+    if (!isReinvite) {
+      const pendingCount = await countRows(
+        `SELECT count(*)::int AS count FROM org_invites
+          WHERE org_id = $1 AND status = $2 AND expires_at > $3`,
+        [c.get("orgId"), "pending", new Date().toISOString()],
+      );
+      if (pendingCount >= 20) {
+        throw new SintryError(
+          "invite_limit",
+          "This workspace already has 20 pending invites. Revoke some before inviting more people.",
+          409,
+        );
+      }
+    }
+    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    let invite: InviteRow;
+    if (pending[0] && pending[0].org_id !== c.get("orgId")
+        && new Date(pending[0].expires_at).getTime() > Date.now()) {
+      throw new SintryError(
+        "already_invited",
+        "That email already has a pending invite to another workspace.",
+        409,
+      );
+    }
+    if (pending[0] && pending[0].org_id === c.get("orgId")) {
+      // Re-invite refreshes role and expiry instead of duplicating.
+      const rows = await db.query<InviteRow>(
+        `UPDATE org_invites SET role = $2, expires_at = $3, invited_by = $4
+          WHERE id = $1 AND org_id = $5
+          RETURNING id, org_id, email, role, status, invited_by, expires_at, created_at`,
+        [pending[0].id, inviteRole, expiresAt.toISOString(), c.get("userId"), c.get("orgId")],
+      );
+      invite = rows[0] ?? pending[0];
+    } else {
+      invite = {
+        id: crypto.randomUUID(), org_id: c.get("orgId"), email: body.email,
+        role: inviteRole, status: "pending", invited_by: c.get("userId"),
+        expires_at: expiresAt.toISOString(), created_at: new Date().toISOString(),
+      };
+      await db.query(
+        `INSERT INTO org_invites (id, org_id, email, role, status, invited_by, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [invite.id, invite.org_id, invite.email, invite.role, invite.status,
+         invite.invited_by, expiresAt.toISOString()],
+      );
+    }
+    const org = await getOrg(c.get("orgId"));
+    const appUrl = (env.APP_URL ?? "").replace(/\/$/, "");
+    const emailSent = await sendEmail(
+      body.email,
+      `You've been invited to ${org.name} on Sintry`,
+      `${c.get("email")} invited you to join ${org.name} on Sintry as ${inviteRole}. ` +
+        `Sign in with this email address${appUrl ? ` at ${appUrl}` : ""} and you'll land in their workspace. ` +
+        `The invite expires in 7 days.`,
+    );
+    await audit(c, "team.invited", "invite", invite.id, { email: body.email, role: inviteRole });
+    return c.json({ invite: serializeInvite(invite), emailSent }, 201);
+  });
+
+  app.delete("/v1/team/invites/:id", async (c) => {
+    requireTeamManager(c);
+    const id = paramId(c);
+    const existingInvite = (
+      await db.query<InviteRow>(
+        `SELECT id, org_id, email, role, status, invited_by, expires_at, created_at
+           FROM org_invites WHERE id = $1 AND org_id = $2`,
+        [id, c.get("orgId")],
+      )
+    )[0];
+    if (!existingInvite || existingInvite.status !== "pending") throw notFound("Invite");
+    if (existingInvite.role === "admin" && c.get("role") !== "owner") {
+      throw new SintryError("forbidden", "Only the workspace owner can revoke an admin invite.", 403);
+    }
+    const rows = await db.query<{ id: string }>(
+      `UPDATE org_invites SET status = $3
+        WHERE id = $1 AND org_id = $2 AND status = $4 RETURNING id`,
+      [id, c.get("orgId"), "revoked", "pending"],
+    );
+    if (!rows[0]) throw notFound("Invite");
+    await audit(c, "team.invite_revoked", "invite", id, {});
+    return c.json({ id, deleted: true });
+  });
+
+  app.delete("/v1/team/members/:id", async (c) => {
+    requireTeamManager(c);
+    const id = paramId(c);
+    if (id === c.get("userId")) {
+      throw new SintryError("validation_error", "You cannot remove yourself.", 400);
+    }
+    const rows = await db.query<UserRow>(
+      `SELECT id, org_id, email, name, role FROM users WHERE id = $1 AND org_id = $2`,
+      [id, c.get("orgId")],
+    );
+    const target = rows[0];
+    if (!target) throw notFound("Member");
+    if (target.role === "owner") {
+      throw new SintryError("forbidden", "The workspace owner cannot be removed.", 403);
+    }
+    if (target.role === "admin" && c.get("role") !== "owner") {
+      throw new SintryError("forbidden", "Only the workspace owner can remove an admin.", 403);
+    }
+    await db.query(`DELETE FROM sessions WHERE user_id = $1`, [id]);
+    await db.query(`DELETE FROM users WHERE id = $1 AND org_id = $2`, [id, c.get("orgId")]);
+    await audit(c, "team.member_removed", "user", id, { email: target.email, role: target.role });
+    return c.json({ id, deleted: true });
   });
 
   // -- databases ---------------------------------------------------------------
 
   app.post("/v1/databases/test-connection", async (c) => {
+    requireRole(c, "admin", "connect databases");
+    checkCooldown(`test-connection:${c.get("userId")}`, 3000, "Test connection");
     const { connectionString } = await parseBody(c, testConnectionSchema);
-    const parsed = parseConnectionString(connectionString);
+    const parsed = parseStrict(connectionString);
     // Honest shape: the API runs on Workers and cannot open a raw TCP
     // connection to the customer's Postgres, so this parses and warns only.
     // The live test (version, size, role privileges) happens in the worker
@@ -872,9 +1438,20 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
   });
 
   app.post("/v1/databases", async (c) => {
+    requireRole(c, "admin", "connect databases");
     const body = await parseBody(c, createDatabaseSchema);
-    const parsed = parseConnectionString(body.connectionString);
+    const parsed = parseStrict(body.connectionString);
     const orgId = c.get("orgId");
+    const databaseCount = await countRows(
+      `SELECT count(*)::int AS count FROM databases WHERE org_id = $1`, [orgId],
+    );
+    if (databaseCount >= 50) {
+      throw new SintryError(
+        "database_limit",
+        "This workspace already watches 50 databases, the current limit.",
+        409,
+      );
+    }
 
     let storageTargetId: string;
     if (body.storageTargetId) {
@@ -920,7 +1497,9 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
     );
     await audit(c, "database.connected", "database", id, { provider: parsed.provider });
     // Turning on watch enqueues the first backup (and its verification) now.
-    const jobId = await enqueue(db, "backup", { databaseId: id, requestedBy: c.get("userId") });
+    const { jobId } = await enqueueIfAbsent(
+      db, "backup", { databaseId: id, requestedBy: c.get("userId") }, { orgId },
+    );
     const row = await getDatabase(c, id);
     return c.json(
       { ...serializeDatabase(row), warnings: parsed.warnings, firstBackupJobId: jobId },
@@ -930,7 +1509,7 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
 
   app.get("/v1/databases", async (c) => {
     const rows = await db.query<DatabaseRow>(
-      `${DATABASE_SELECT} WHERE d.org_id = $1 ORDER BY d.created_at DESC`,
+      `${DATABASE_SELECT} WHERE d.org_id = $1 ORDER BY d.created_at DESC LIMIT 100`,
       [c.get("orgId")],
     );
     return c.json({ databases: rows.map(serializeDatabase) });
@@ -941,10 +1520,28 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
   });
 
   app.patch("/v1/databases/:id", async (c) => {
+    requireRole(c, "admin", "change databases");
     const id = paramId(c);
     const body = await parseBody(c, patchDatabaseSchema);
-    await getDatabase(c, id); // 404 for another org's database
+    const existing = await getDatabase(c, id); // 404 for another org's database
     if (body.storageTargetId) await getStorageTarget(c, body.storageTargetId);
+    if (body.intervalMinutes !== undefined) {
+      const policy = (
+        await db.query<PolicyRow>(
+          `SELECT id, database_id, min_interval_minutes, retention, verification_mode
+             FROM policies WHERE database_id = $1 AND org_id = $2`,
+          [id, c.get("orgId")],
+        )
+      )[0];
+      const floor = policy?.min_interval_minutes ?? 15;
+      if (body.intervalMinutes < floor) {
+        throw new SintryError(
+          "validation_error",
+          `intervalMinutes: must be at least the policy floor of ${floor} minutes. Lower the floor in the backup policy first.`,
+          400,
+        );
+      }
+    }
 
     const assignments: string[] = [];
     const params: unknown[] = [id, c.get("orgId")];
@@ -956,14 +1553,41 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
     if (body.intervalMinutes !== undefined) set("interval_minutes", body.intervalMinutes);
     if (body.storageTargetId !== undefined) set("storage_target_id", body.storageTargetId);
     if (body.status !== undefined) set("status", body.status);
+
+    let warnings: string[] | undefined;
+    if (body.connectionString !== undefined) {
+      // Credential rotation: strict-parse, re-encrypt, update host/provider.
+      const parsed = parseStrict(body.connectionString);
+      warnings = parsed.warnings;
+      set("connection_string_encrypted",
+        await encryptString(env.SINTRY_MASTER_KEY, body.connectionString));
+      set("host", parsed.host);
+      set("provider", parsed.provider);
+      if (existing.status === "broken" && body.status === undefined) {
+        set("status", "watching");
+      }
+      set("last_error", null);
+    }
     await db.query(
       `UPDATE databases SET ${assignments.join(", ")} WHERE id = $1 AND org_id = $2`,
       params,
     );
-    return c.json(serializeDatabase(await getDatabase(c, id)));
+    if (body.connectionString !== undefined) {
+      await audit(c, "database.connection_rotated", "database", id, { warnings });
+    } else {
+      await audit(c, "database.updated", "database", id, {
+        fields: Object.keys(body),
+      });
+    }
+    const row = await getDatabase(c, id);
+    return c.json({
+      ...serializeDatabase(row),
+      ...(warnings ? { warnings, testWarnings: warnings } : {}),
+    });
   });
 
   app.delete("/v1/databases/:id", async (c) => {
+    requireRole(c, "owner", "delete databases");
     const id = paramId(c);
     await getDatabase(c, id);
     // Backup metadata is RESTRICT-protected: deleting a database must not
@@ -994,25 +1618,38 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
 
   app.post("/v1/databases/:id/backup-now", async (c) => {
     const id = paramId(c);
-    await getDatabase(c, id);
-    const jobId = await enqueue(db, "backup", { databaseId: id, requestedBy: c.get("userId") });
-    await audit(c, "database.backup_requested", "database", id, { jobId });
-    return c.json({ jobId, status: "queued" }, 202);
+    const database = await getDatabase(c, id);
+    if (database.status === "paused") {
+      throw new SintryError(
+        "database_paused",
+        "Watching is paused for this database. Resume it before taking a backup.",
+        409,
+      );
+    }
+    const { jobId, deduped } = await enqueueIfAbsent(
+      db, "backup", { databaseId: id, requestedBy: c.get("userId") },
+      { orgId: c.get("orgId") },
+    );
+    await audit(c, "database.backup_requested", "database", id, { jobId, deduped });
+    return c.json({ jobId, status: "queued", deduped }, 202);
   });
 
   app.get("/v1/databases/:id/backups", async (c) => {
     const id = paramId(c);
     await getDatabase(c, id);
+    const { limit, cursor } = pageParams(c);
     const rows = await db.query<BackupRow>(
       `SELECT b.id, b.database_id, b.status, b.started_at, b.finished_at,
-              b.size_bytes, b.sha256, b.object_key, b.manifest, b.error
+              b.size_bytes, b.sha256, b.object_key, b.manifest, b.error, b.created_at
          FROM backups b
          JOIN databases d ON d.id = b.database_id
         WHERE b.database_id = $1 AND d.org_id = $2
-        ORDER BY b.created_at DESC LIMIT 100`,
-      [id, c.get("orgId")],
+          AND ($3::timestamptz IS NULL OR (b.created_at, b.id) < ($3::timestamptz, $4::uuid))
+        ORDER BY b.created_at DESC, b.id DESC LIMIT $5`,
+      [id, c.get("orgId"), cursor?.createdAt ?? null, cursor?.id ?? null, limit + 1],
     );
-    return c.json({ backups: rows.map(serializeBackup) });
+    const { page, nextCursor } = pageOf(rows, limit, (r) => r.created_at ?? new Date(0));
+    return c.json({ backups: page.map(serializeBackup), nextCursor });
   });
 
   app.get("/v1/databases/:id/policy", async (c) => {
@@ -1036,8 +1673,9 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
   });
 
   app.put("/v1/databases/:id/policy", async (c) => {
+    requireRole(c, "admin", "change backup policies");
     const id = paramId(c);
-    await getDatabase(c, id);
+    const database = await getDatabase(c, id);
     const body = await parseBody(c, putPolicySchema);
 
     const existing = (
@@ -1054,6 +1692,23 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
     };
     const intervalFloor = body.intervalFloorMinutes ?? existing?.min_interval_minutes ?? 15;
     const verificationMode = body.verificationMode ?? existing?.verification_mode ?? "every";
+    if (
+      retention.keepAllHours === 0 && retention.dailyDays === 0 &&
+      retention.weeklyWeeks === 0 && retention.monthlyMonths === 0
+    ) {
+      throw new SintryError(
+        "validation_error",
+        "retention: at least one tier must keep backups; an all-zero policy would prune everything.",
+        400,
+      );
+    }
+    if (intervalFloor > database.interval_minutes) {
+      throw new SintryError(
+        "validation_error",
+        `intervalFloorMinutes: ${intervalFloor} is above this database's ${database.interval_minutes}-minute interval, so backups could never run on schedule. Raise the interval or lower the floor.`,
+        400,
+      );
+    }
 
     const rows = await db.query<PolicyRow>(
       `INSERT INTO policies
@@ -1084,6 +1739,9 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
     );
     const row = rows[0];
     if (!row) throw new SintryError("policy_save_failed", "That policy could not be saved.", 500);
+    await audit(c, "database.policy_updated", "database", id, {
+      intervalFloorMinutes: intervalFloor, verificationMode,
+    });
     return c.json(serializePolicy(row));
   });
 
@@ -1095,13 +1753,14 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
     await ensureManagedTarget(c.get("orgId"));
     const rows = await db.query<StorageTargetRow>(
       `SELECT id, org_id, name, kind, bucket, endpoint, region
-         FROM storage_targets WHERE org_id = $1 ORDER BY created_at ASC`,
+         FROM storage_targets WHERE org_id = $1 ORDER BY created_at ASC LIMIT 100`,
       [c.get("orgId")],
     );
     return c.json({ storageTargets: rows.map(serializeStorageTarget) });
   });
 
   app.post("/v1/storage-targets", async (c) => {
+    requireRole(c, "admin", "manage storage targets");
     const body = await parseBody(c, createStorageTargetSchema);
     const orgId = c.get("orgId");
     if (body.kind === "managed") {
@@ -1114,6 +1773,20 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
         );
       }
       return c.json(serializeStorageTarget(managed), 201);
+    }
+    validateHttpUrlTarget(body.endpoint, {
+      allowPrivateHosts: env.SINTRY_ALLOW_PRIVATE_HOSTS,
+      label: "Storage endpoint",
+    });
+    const storageCount = await countRows(
+      `SELECT count(*)::int AS count FROM storage_targets WHERE org_id = $1`, [orgId],
+    );
+    if (storageCount >= 20) {
+      throw new SintryError(
+        "storage_limit",
+        "This workspace already has 20 storage targets, the current limit.",
+        409,
+      );
     }
     const credentialsEncrypted = await encryptString(
       env.SINTRY_MASTER_KEY,
@@ -1135,21 +1808,103 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
       [row.id, row.org_id, row.name, row.kind, row.bucket, row.endpoint, row.region, credentialsEncrypted],
     );
+    await audit(c, "storage.created", "storage_target", row.id, { kind: "byo", bucket: row.bucket });
     return c.json(serializeStorageTarget(row), 201);
   });
 
+  app.patch("/v1/storage-targets/:id", async (c) => {
+    requireRole(c, "admin", "manage storage targets");
+    const id = paramId(c);
+    const body = await parseBody(c, patchStorageTargetSchema);
+    const target = await getStorageTarget(c, id);
+    if (target.kind === "managed" &&
+        (body.bucket !== undefined || body.endpoint !== undefined ||
+         body.accessKeyId !== undefined)) {
+      throw new SintryError(
+        "validation_error",
+        "Sintry-managed storage cannot change bucket, endpoint or credentials; add your own bucket instead.",
+        400,
+      );
+    }
+    if (body.endpoint !== undefined) {
+      validateHttpUrlTarget(body.endpoint, {
+        allowPrivateHosts: env.SINTRY_ALLOW_PRIVATE_HOSTS,
+        label: "Storage endpoint",
+      });
+    }
+    const assignments: string[] = [];
+    const params: unknown[] = [id, c.get("orgId")];
+    const set = (column: string, value: unknown) => {
+      params.push(value);
+      assignments.push(`${column} = $${params.length}`);
+    };
+    if (body.name !== undefined) set("name", body.name);
+    if (body.bucket !== undefined) set("bucket", body.bucket);
+    if (body.endpoint !== undefined) set("endpoint", body.endpoint);
+    if (body.region !== undefined) set("region", body.region);
+    if (body.accessKeyId !== undefined && body.secretAccessKey !== undefined) {
+      set("credentials_encrypted", await encryptString(
+        env.SINTRY_MASTER_KEY,
+        JSON.stringify({ accessKeyId: body.accessKeyId, secretAccessKey: body.secretAccessKey }),
+      ));
+    }
+    await db.query(
+      `UPDATE storage_targets SET ${assignments.join(", ")} WHERE id = $1 AND org_id = $2`,
+      params,
+    );
+    await audit(c, "storage.updated", "storage_target", id, { fields: Object.keys(body) });
+    return c.json(serializeStorageTarget(await getStorageTarget(c, id)));
+  });
+
+  app.delete("/v1/storage-targets/:id", async (c) => {
+    requireRole(c, "admin", "manage storage targets");
+    const id = paramId(c);
+    const target = await getStorageTarget(c, id);
+    if (target.kind === "managed") {
+      throw new SintryError(
+        "validation_error",
+        "Sintry-managed storage cannot be deleted; point databases at your own bucket instead.",
+        400,
+      );
+    }
+    const inUse =
+      (await countRows(
+        `SELECT count(*)::int AS count FROM databases WHERE storage_target_id = $1`, [id],
+      )) +
+      (await countRows(
+        `SELECT count(*)::int AS count FROM backups WHERE storage_target_id = $1`, [id],
+      ));
+    if (inUse > 0) {
+      throw new SintryError(
+        "storage_in_use",
+        "That storage target is still used by a database or existing backups, so it cannot be deleted yet.",
+        409,
+      );
+    }
+    await db.query(
+      `DELETE FROM storage_targets WHERE id = $1 AND org_id = $2`,
+      [id, c.get("orgId")],
+    );
+    await audit(c, "storage.deleted", "storage_target", id, { bucket: target.bucket });
+    return c.json({ id, deleted: true });
+  });
+
   app.post("/v1/storage-targets/:id/test", async (c) => {
+    requireRole(c, "admin", "manage storage targets");
     const target = await getStorageTarget(c, paramId(c));
+    checkCooldown(`storage-test:${target.id}`, 10_000, "Storage test");
     const storage = await storageFor(target);
     try {
       await storage.testWrite();
     } catch {
+      await audit(c, "storage.test_failed", "storage_target", target.id, {});
       throw new SintryError(
         "storage_test_failed",
         "Sintry could not write to that bucket. Check the endpoint, bucket name and credentials, and that the credentials may write objects.",
         502,
       );
     }
+    await audit(c, "storage.tested", "storage_target", target.id, {});
     return c.json({ ok: true, message: "Write test passed. Backups can land in that bucket." });
   });
 
@@ -1163,18 +1918,21 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
   app.get("/v1/backups/:id/verifications", async (c) => {
     const id = paramId(c);
     await getBackup(c, id);
+    const { limit, cursor } = pageParams(c);
     const rows = await db.query<VerificationRow>(
       `SELECT v.id, v.backup_id, v.status, v.started_at, v.finished_at,
-              v.duration_ms, v.check_results, v.error
+              v.duration_ms, v.check_results, v.error, v.created_at
          FROM verifications v
          JOIN backups b ON b.id = v.backup_id
          JOIN databases d ON d.id = b.database_id
         WHERE v.backup_id = $1 AND d.org_id = $2
-        ORDER BY v.created_at DESC LIMIT 100`,
-      [id, c.get("orgId")],
+          AND ($3::timestamptz IS NULL OR (v.created_at, v.id) < ($3::timestamptz, $4::uuid))
+        ORDER BY v.created_at DESC, v.id DESC LIMIT $5`,
+      [id, c.get("orgId"), cursor?.createdAt ?? null, cursor?.id ?? null, limit + 1],
     );
+    const { page, nextCursor } = pageOf(rows, limit, (r) => r.created_at ?? new Date(0));
     return c.json({
-      verifications: rows.map((row) => ({
+      verifications: page.map((row) => ({
         id: row.id,
         backupId: row.backup_id,
         status: row.status,
@@ -1184,11 +1942,36 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
         checks: parseJsonColumn(row.check_results),
         error: row.error,
       })),
+      nextCursor,
     });
   });
 
-  app.post("/v1/backups/:id/download", async (c) => {
+  /**
+   * Full manifest incl. wrappedDataKey + objectKey: the decrypt exit path.
+   * Owner-only, no-store, audited. Pair with scripts/decrypt-backup.ts.
+   */
+  app.get("/v1/backups/:id/manifest", async (c) => {
+    requireRole(c, "owner", "download backup manifests");
     const id = paramId(c);
+    const backup = await getBackup(c, id);
+    const manifest = parseJsonColumn(backup.manifest);
+    if (!manifest) {
+      throw new SintryError(
+        "manifest_missing",
+        "That backup has no manifest recorded.",
+        409,
+      );
+    }
+    await audit(c, "backup.manifest_downloaded", "backup", id, {
+      databaseId: backup.database_id,
+    });
+    return c.json({ manifest });
+  });
+
+  app.post("/v1/backups/:id/download", async (c) => {
+    requireRole(c, "owner", "download backups");
+    const id = paramId(c);
+    checkCooldown(`download:${c.get("userId")}:${id}`, 5000, "Download link");
     const backup = await getBackup(c, id);
     if (backup.status !== "succeeded" || !backup.object_key) {
       throw new SintryError(
@@ -1212,6 +1995,7 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
   });
 
   app.post("/v1/backups/:id/restore", async (c) => {
+    requireRole(c, "owner", "restore backups");
     const id = paramId(c);
     const body = await parseBody(c, restoreSchema);
     const backup = await getBackup(c, id);
@@ -1222,7 +2006,7 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
         409,
       );
     }
-    const target = parseConnectionString(body.targetConnectionString);
+    const target = parseStrict(body.targetConnectionString);
 
     // Restoring over the source database needs the typed database name.
     if (backup.connection_string_encrypted) {
@@ -1251,12 +2035,12 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
       env.SINTRY_MASTER_KEY,
       body.targetConnectionString,
     );
-    const jobId = await enqueue(db, "restore", {
+    const { jobId, deduped } = await enqueueIfAbsent(db, "restore", {
       backupId: id,
       databaseId: backup.database_id,
       targetConnectionStringEncrypted,
       requestedBy: c.get("userId"),
-    });
+    }, { orgId: c.get("orgId"), maxAttempts: 1 });
     await audit(c, "backup.restore_requested", "backup", id, {
       databaseId: backup.database_id,
       jobId,
@@ -1264,101 +2048,292 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
       targetDatabase: target.database,
       warnings: target.warnings,
     });
-    return c.json({ jobId, status: "queued", warnings: target.warnings }, 202);
+    return c.json({ jobId, status: "queued", deduped, warnings: target.warnings }, 202);
   });
 
   // -- alerts ----------------------------------------------------------------------
 
+  function serializeAlert(row: AlertRow) {
+    return {
+      id: row.id,
+      databaseId: row.database_id,
+      databaseName: row.database_name,
+      rule: row.rule,
+      status: row.status,
+      message: row.message,
+      openedAt: toIso(row.opened_at),
+      resolvedAt: toIso(row.resolved_at),
+      channelsNotified: parseJsonColumn(row.channels_notified),
+    };
+  }
+
   app.get("/v1/alerts", async (c) => {
+    const { limit, cursor } = pageParams(c);
+    const rows = await db.query<AlertRow>(
+      `SELECT a.id, a.database_id, a.rule, a.status, a.message,
+              a.opened_at, a.resolved_at, a.channels_notified,
+              a.opened_at AS created_at,
+              d.name AS database_name
+         FROM alerts a
+         JOIN databases d ON d.id = a.database_id
+        WHERE d.org_id = $1
+          AND ($2::timestamptz IS NULL OR (a.opened_at, a.id) < ($2::timestamptz, $3::uuid))
+        ORDER BY a.opened_at DESC, a.id DESC LIMIT $4`,
+      [c.get("orgId"), cursor?.createdAt ?? null, cursor?.id ?? null, limit + 1],
+    );
+    const { page, nextCursor } = pageOf(rows, limit, (r) => r.opened_at);
+    return c.json({ alerts: page.map(serializeAlert), nextCursor });
+  });
+
+  async function getAlert(c: AppContext, id: string): Promise<AlertRow> {
     const rows = await db.query<AlertRow>(
       `SELECT a.id, a.database_id, a.rule, a.status, a.message,
               a.opened_at, a.resolved_at, a.channels_notified,
               d.name AS database_name
          FROM alerts a
          JOIN databases d ON d.id = a.database_id
-        WHERE d.org_id = $1
-        ORDER BY a.opened_at DESC LIMIT 100`,
-      [c.get("orgId")],
+        WHERE a.id = $1 AND d.org_id = $2`,
+      [id, c.get("orgId")],
     );
-    return c.json({
-      alerts: rows.map((row) => ({
-        id: row.id,
-        databaseId: row.database_id,
-        databaseName: row.database_name,
-        rule: row.rule,
-        status: row.status,
-        message: row.message,
-        openedAt: toIso(row.opened_at),
-        resolvedAt: toIso(row.resolved_at),
-        channelsNotified: parseJsonColumn(row.channels_notified),
-      })),
-    });
+    const row = rows[0];
+    if (!row) throw notFound("Alert");
+    return row;
+  }
+
+  app.post("/v1/alerts/:id/ack", async (c) => {
+    requireRole(c, "admin", "acknowledge alerts");
+    const id = paramId(c);
+    const alert = await getAlert(c, id);
+    if (alert.status === "resolved") {
+      throw new SintryError("alert_resolved", "That alert is already resolved.", 409);
+    }
+    await db.query(
+      `UPDATE alerts SET status = $3, acknowledged_at = $4, acknowledged_by = $5
+        WHERE id = $1 AND org_id = $2 AND status = $6`,
+      [id, c.get("orgId"), "acknowledged", new Date().toISOString(), c.get("userId"), "open"],
+    );
+    await audit(c, "alert.acknowledged", "alert", id, { rule: alert.rule });
+    return c.json(serializeAlert({ ...alert, status: "acknowledged" }));
+  });
+
+  app.post("/v1/alerts/:id/resolve", async (c) => {
+    requireRole(c, "admin", "resolve alerts");
+    const id = paramId(c);
+    const alert = await getAlert(c, id);
+    if (alert.status !== "resolved") {
+      await db.query(
+        `UPDATE alerts SET status = $3, resolved_at = $4
+          WHERE id = $1 AND org_id = $2 AND status IN ('open', 'acknowledged')`,
+        [id, c.get("orgId"), "resolved", new Date().toISOString()],
+      );
+      await audit(c, "alert.resolved", "alert", id, { rule: alert.rule });
+      // Notify webhooks (best-effort; resolution already committed).
+      const hooks = await db.query<WebhookRow>(
+        `SELECT id, org_id, url, secret_encrypted, events, enabled, created_at
+           FROM webhooks WHERE org_id = $1 AND enabled = true LIMIT 100`,
+        [c.get("orgId")],
+      ).catch(() => [] as WebhookRow[]);
+      for (const hook of hooks) {
+        const events = Array.isArray(parseJsonColumn(hook.events))
+          ? (parseJsonColumn(hook.events) as string[])
+          : [];
+        if (events.length > 0 && !events.includes("alert.resolved")) continue;
+        const result = await deliverWebhook(
+          env.SINTRY_MASTER_KEY,
+          { id: hook.id, url: hook.url, secret_encrypted: hook.secret_encrypted ?? null, events },
+          "alert.resolved",
+          { alert: { id, databaseId: alert.database_id, rule: alert.rule, status: "resolved" } },
+          { fetchFn, allowPrivateHosts: env.SINTRY_ALLOW_PRIVATE_HOSTS, retries: 3 },
+        ).catch(() => null);
+        if (result) {
+          await db.query(
+            `UPDATE webhooks SET last_delivered_at = $3, last_error = $4
+              WHERE id = $1 AND org_id = $2`,
+            [hook.id, c.get("orgId"),
+             result.ok ? new Date().toISOString() : (hook.last_delivered_at ?? null),
+             result.ok ? null : result.error],
+          ).catch(() => {});
+        }
+      }
+    }
+    return c.json(serializeAlert({
+      ...alert, status: "resolved", resolved_at: new Date().toISOString(),
+    }));
   });
 
   // -- webhooks ----------------------------------------------------------------------
 
+  function serializeWebhook(row: WebhookRow) {
+    const events = parseJsonColumn(row.events);
+    return {
+      id: row.id,
+      url: row.url,
+      events: Array.isArray(events) ? events : [],
+      enabled: row.enabled ?? true,
+      lastDeliveredAt: toIso(row.last_delivered_at ?? null),
+      lastError: row.last_error ?? null,
+      createdAt: toIso(row.created_at),
+    };
+  }
+
   app.get("/v1/webhooks", async (c) => {
     const rows = await db.query<WebhookRow>(
-      `SELECT id, org_id, url, created_at FROM webhooks
-        WHERE org_id = $1 ORDER BY created_at DESC`,
+      `SELECT id, org_id, url, events, enabled, last_delivered_at, last_error, created_at
+         FROM webhooks
+        WHERE org_id = $1 ORDER BY created_at DESC LIMIT 100`,
       [c.get("orgId")],
     );
-    return c.json({
-      webhooks: rows.map((row) => ({
-        id: row.id,
-        url: row.url,
-        createdAt: toIso(row.created_at),
-      })),
-    });
+    return c.json({ webhooks: rows.map(serializeWebhook) });
   });
 
   app.post("/v1/webhooks", async (c) => {
+    requireRole(c, "admin", "manage webhooks");
     const body = await parseBody(c, createWebhookSchema);
+    validateHttpUrlTarget(body.url, {
+      requireHttps: true,
+      allowPrivateHosts: env.SINTRY_ALLOW_PRIVATE_HOSTS,
+      label: "Webhook URL",
+    });
+    const webhookCount = await countRows(
+      `SELECT count(*)::int AS count FROM webhooks WHERE org_id = $1`, [c.get("orgId")],
+    );
+    if (webhookCount >= 20) {
+      throw new SintryError(
+        "webhook_limit",
+        "This workspace already has 20 webhooks, the current limit.",
+        409,
+      );
+    }
     const id = crypto.randomUUID();
     // Shown once, stored encrypted; receivers verify Sintry's signature with it.
     const secret = `whsec_${randomToken(32)}`;
     const secretEncrypted = await encryptString(env.SINTRY_MASTER_KEY, secret);
+    const events = body.events ?? [];
     await db.query(
-      `INSERT INTO webhooks (id, org_id, url, secret_encrypted) VALUES ($1, $2, $3, $4)`,
-      [id, c.get("orgId"), body.url, secretEncrypted],
+      `INSERT INTO webhooks (id, org_id, url, secret_encrypted, events)
+       VALUES ($1, $2, $3, $4, $5::jsonb)`,
+      [id, c.get("orgId"), body.url, secretEncrypted, JSON.stringify(events)],
     );
-    return c.json({ id, url: body.url, secret }, 201);
+    await audit(c, "webhook.created", "webhook", id, { events });
+    return c.json({ id, url: body.url, events, secret }, 201);
+  });
+
+  app.post("/v1/webhooks/:id/test", async (c) => {
+    requireRole(c, "admin", "manage webhooks");
+    const id = paramId(c);
+    const rows = await db.query<WebhookRow>(
+      `SELECT id, org_id, url, secret_encrypted, events, enabled,
+              last_delivered_at, last_error, created_at
+         FROM webhooks WHERE id = $1 AND org_id = $2`,
+      [id, c.get("orgId")],
+    );
+    const hook = rows[0];
+    if (!hook) throw notFound("Webhook");
+    checkCooldown(`webhook-test:${id}`, 10_000, "Webhook test");
+    const result = await deliverWebhook(
+      env.SINTRY_MASTER_KEY,
+      { id: hook.id, url: hook.url, secret_encrypted: hook.secret_encrypted ?? null },
+      "webhook.test",
+      { message: "Sintry webhook test. If you can read this, delivery works." },
+      { fetchFn, allowPrivateHosts: env.SINTRY_ALLOW_PRIVATE_HOSTS, retries: 1 },
+    );
+    await db.query(
+      `UPDATE webhooks SET last_delivered_at = $3, last_error = $4
+        WHERE id = $1 AND org_id = $2`,
+      [id, c.get("orgId"),
+       result.ok ? new Date().toISOString() : (hook.last_delivered_at ?? null),
+       result.ok ? null : result.error],
+    ).catch(() => {});
+    await audit(c, "webhook.tested", "webhook", id, { ok: result.ok, status: result.status });
+    if (!result.ok) {
+      throw new SintryError(
+        "webhook_test_failed",
+        `That webhook did not accept the test delivery${result.status ? ` (responded ${result.status})` : ""}. Check the URL is reachable over https.`,
+        502,
+      );
+    }
+    return c.json({ ok: true, status: result.status });
   });
 
   app.delete("/v1/webhooks/:id", async (c) => {
+    requireRole(c, "admin", "manage webhooks");
     const id = paramId(c);
     const rows = await db.query<{ id: string }>(
       `DELETE FROM webhooks WHERE id = $1 AND org_id = $2 RETURNING id`,
       [id, c.get("orgId")],
     );
     if (!rows[0]) throw notFound("Webhook");
+    await audit(c, "webhook.deleted", "webhook", id, {});
     return c.json({ id, deleted: true });
+  });
+
+  // -- jobs ---------------------------------------------------------------------------
+
+  app.get("/v1/jobs/:id", async (c) => {
+    const id = paramId(c);
+    const rows = await db.query<{
+      id: string; kind: string; status: string; attempts: number;
+      max_attempts: number; run_at: string | Date | null;
+      last_error: string | null; created_at: string | Date;
+      completed_at: string | Date | null; payload: unknown;
+      database_id: string | null;
+    }>(
+      `SELECT j.id, j.kind, j.status, j.attempts, j.max_attempts, j.run_at,
+              j.last_error, j.created_at, j.completed_at, j.payload, j.database_id
+         FROM jobs j
+         LEFT JOIN databases d ON d.id = j.database_id
+         LEFT JOIN backups b ON b.id::text = j.payload ->> 'backupId'
+        WHERE j.id = $1
+          AND (j.org_id = $2 OR d.org_id = $2 OR b.org_id = $2)`,
+      [id, c.get("orgId")],
+    );
+    const job = rows[0];
+    if (!job) throw notFound("Job");
+    const payload = parseJsonColumn(job.payload);
+    const p = (typeof payload === "object" && payload !== null ? payload : {}) as
+      Record<string, unknown>;
+    return c.json({
+      id: job.id,
+      kind: job.kind,
+      status: job.status,
+      attempts: job.attempts,
+      maxAttempts: job.max_attempts,
+      databaseId: job.database_id ?? (typeof p.databaseId === "string" ? p.databaseId : null),
+      backupId: typeof p.backupId === "string" ? p.backupId : null,
+      runAt: toIso(job.run_at ?? null),
+      lastError: job.last_error,
+      createdAt: toIso(job.created_at),
+      completedAt: toIso(job.completed_at ?? null),
+    });
   });
 
   // -- audit ---------------------------------------------------------------------------
 
   app.get("/v1/audit-events", async (c) => {
-    const limitParam = c.req.query("limit");
-    const limitResult = z.coerce.number().int().min(1).max(500).safeParse(limitParam ?? 100);
-    if (!limitResult.success) {
-      throw new SintryError("validation_error", "limit: must be a whole number from 1 to 500", 400);
-    }
+    const { limit, cursor } = pageParams(c, 100, 500);
     const rows = await db.query<AuditRow>(
-      `SELECT id, org_id, actor_user_id, action, target_type, target_id, ip, created_at
-         FROM audit_events WHERE org_id = $1
-        ORDER BY created_at DESC LIMIT $2`,
-      [c.get("orgId"), limitResult.data],
+      `SELECT a.id, a.org_id, a.actor_user_id, u.email AS actor_email,
+              a.action, a.target_type, a.target_id, a.ip, a.created_at
+         FROM audit_events a
+         LEFT JOIN users u ON u.id = a.actor_user_id
+        WHERE a.org_id = $1
+          AND ($2::timestamptz IS NULL OR (a.created_at, a.id) < ($2::timestamptz, $3::uuid))
+        ORDER BY a.created_at DESC, a.id DESC LIMIT $4`,
+      [c.get("orgId"), cursor?.createdAt ?? null, cursor?.id ?? null, limit + 1],
     );
+    const { page, nextCursor } = pageOf(rows, limit, (r) => r.created_at);
     return c.json({
-      auditEvents: rows.map((row) => ({
+      auditEvents: page.map((row) => ({
         id: row.id,
         actorId: row.actor_user_id,
+        actorEmail: row.actor_email ?? null,
         action: row.action,
         targetType: row.target_type,
         targetId: row.target_id,
         ip: row.ip,
         createdAt: toIso(row.created_at),
       })),
+      nextCursor,
     });
   });
 

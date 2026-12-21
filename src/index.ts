@@ -42,7 +42,7 @@ export default {
     env: RawEnv,
   ): Promise<void> {
     const parsed = envOf(env);
-    const result = await runSchedulerTick(createNeonDb(parsed.DATABASE_URL_DIRECT));
+    const result = await runSchedulerTick(createNeonDb(parsed.DATABASE_URL_DIRECT), new Date(), { env: parsed });
     console.log(
       `scheduler tick: enqueued=${result.enqueued} skippedRunning=${result.skippedRunning}`,
     );

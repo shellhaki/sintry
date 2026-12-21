@@ -2,9 +2,13 @@ import { SintryError, type Job, type SchemaFingerprint } from "../contracts.ts";
 import { dispatchAlert, resolveAlert } from "./alerts.ts";
 import { downloadDecrypted, manifestOf, storageForBackup } from "./download.ts";
 import { probeScratchDefault, resetScratchDefault } from "./probe.ts";
+import { decryptString } from "../crypto/index.ts";
 import {
   collectStreamText,
   defaultSpawn,
+  exitedWithTimeout,
+  loadDatabase,
+  SPAWN_TIMEOUT_MS,
   depsNow,
   errorMessage,
   feedStdin,
@@ -118,6 +122,40 @@ export async function runVerifyJob(
     }
     const scratchParts = pgConnectionParts(env.SCRATCH_DATABASE_URL);
     scratchPassword = scratchParts.password;
+    // Scratch guard: verification RESETS the scratch database. Refuse if
+    // it points at the control plane or at the customer's own database.
+    const sameTarget = (a: { host: string; port: number; database: string },
+                        b: { host: string; port: number; database: string }) =>
+      a.host === b.host && a.port === b.port && a.database === b.database;
+    for (const [label, url] of [
+      ["control-plane", env.DATABASE_URL_DIRECT],
+      ["control-plane", env.DATABASE_URL],
+    ] as const) {
+      try {
+        if (sameTarget(scratchParts, pgConnectionParts(url))) {
+          throw new SintryError(
+            "scratch_unsafe",
+            `SCRATCH_DATABASE_URL points at the ${label} database. Verification resets scratch, so it must be a disposable database of its own.`,
+            500,
+          );
+        }
+      } catch (err) {
+        if (err instanceof SintryError && err.code === "scratch_unsafe") throw err;
+      }
+    }
+    const customer = await loadDatabase(db, backup.database_id);
+    {
+      const customerParts = pgConnectionParts(
+        await decryptString(env.SINTRY_MASTER_KEY, customer.connection_string_encrypted),
+      );
+      if (sameTarget(scratchParts, customerParts)) {
+        throw new SintryError(
+          "scratch_unsafe",
+          "SCRATCH_DATABASE_URL points at the customer's own database. Verification resets scratch, so it must be a disposable database of its own.",
+          500,
+        );
+      }
+    }
 
     const storage = await storageForBackup(deps, backup);
     const reset = deps.resetScratch ?? resetScratchDefault;
@@ -131,7 +169,7 @@ export async function runVerifyJob(
     });
     const stderrPromise = collectStreamText(proc.stderr);
     await feedStdin(proc, download.stream);
-    const exitCode = await proc.exited;
+    const exitCode = await exitedWithTimeout(proc, SPAWN_TIMEOUT_MS, "pg_restore");
     const stderr = await stderrPromise;
 
     const ciphertext = download.ciphertext();
@@ -209,7 +247,7 @@ export async function runVerifyJob(
     await finish(passed, passed ? null : "One or more verification checks failed.");
 
     if (passed) {
-      await resolveAlert(db, backup.database_id, "verification_failed");
+      await resolveAlert(db, backup.database_id, "verification_failed", env, deps.fetchFn);
       return { verificationId, passed, checks };
     }
     await dispatchAlert(
@@ -242,7 +280,8 @@ export async function runVerifyJob(
       if (Object.keys(checks).length === 0) checks.error = { passed: false, message };
       await finish(false, message).catch(() => {});
       const isConfigError =
-        err instanceof SintryError && err.code === "scratch_not_configured";
+        err instanceof SintryError &&
+        (err.code === "scratch_not_configured" || err.code === "scratch_unsafe");
       if (!isConfigError) {
         await dispatchAlert(
           db,

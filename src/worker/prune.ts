@@ -35,6 +35,7 @@ interface PrunableRow extends Record<string, unknown> {
   status: string;
   object_key: string | null;
   verified: boolean;
+  storage_target_id: string | null;
 }
 
 interface PolicyRow extends Record<string, unknown> {
@@ -75,7 +76,6 @@ export async function runPruneJob(
     throw new SintryError("invalid_job", "Prune job payload is missing databaseId.");
   }
   const database = await loadDatabase(db, databaseId);
-  const target = await loadStorageTarget(db, database.storage_target_id);
 
   const policies = await db.query<PolicyRow>(
     `SELECT retention FROM policies WHERE database_id = $1`,
@@ -85,6 +85,7 @@ export async function runPruneJob(
 
   const rows = await db.query<PrunableRow>(
     `SELECT b.id, b.created_at, b.status, b.object_key,
+            COALESCE(b.storage_target_id, $2::uuid) AS storage_target_id,
             EXISTS (
               SELECT 1 FROM verifications v
                WHERE v.backup_id = b.id AND v.status = 'passed'
@@ -92,7 +93,7 @@ export async function runPruneJob(
        FROM backups b
       WHERE b.database_id = $1 AND b.status = 'succeeded'
       ORDER BY b.created_at ASC`,
-    [database.id],
+    [database.id, database.storage_target_id],
   );
 
   const prunableIds = selectPrunable(
@@ -109,14 +110,29 @@ export async function runPruneJob(
     return { databaseId: database.id, prunedBackupIds: [] };
   }
 
-  const storage = await deps.storageFor(target);
   const byId = new Map(rows.map((r) => [r.id, r]));
+  // Each backup is deleted from ITS OWN storage target (a database may
+  // have moved buckets since older backups were taken).
+  const storageCache = new Map<string, Awaited<ReturnType<typeof deps.storageFor>>>();
+  const storageForRow = async (row: PrunableRow) => {
+    const key = row.storage_target_id ?? "managed";
+    const cached = storageCache.get(key);
+    if (cached) return cached;
+    const target = await loadStorageTarget(db, row.storage_target_id);
+    const storage = await deps.storageFor(target);
+    storageCache.set(key, storage);
+    return storage;
+  };
   const pruned: string[] = [];
   const errors: string[] = [];
   for (const backupId of prunableIds) {
     const row = byId.get(backupId);
     try {
-      if (row?.object_key) await storage.deleteObject(row.object_key);
+      if (row?.object_key) {
+        const storage = await storageForRow(row);
+        await storage.deleteObject(row.object_key);
+        await storage.deleteObject(`${row.object_key}.manifest.json`).catch(() => {});
+      }
       await db.query(
         `UPDATE backups
             SET status = 'pruned', pruned_at = $2
@@ -124,6 +140,12 @@ export async function runPruneJob(
         [backupId, depsNow(deps).toISOString()],
       );
       pruned.push(backupId);
+      await db.query(
+        `INSERT INTO audit_events
+           (org_id, actor_user_id, actor_type, action, target_type, target_id, metadata)
+         VALUES ($1, NULL, 'worker', 'backup.pruned', 'backup', $2, $3::jsonb)`,
+        [database.org_id, backupId, JSON.stringify({ databaseId: database.id })],
+      ).catch(() => {});
     } catch (err) {
       // Keep going: one stuck object must not block pruning the rest. The
       // job still fails at the end so the queue retries the remainder
