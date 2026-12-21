@@ -51,6 +51,13 @@ Numbers in Sintry are evidence; set them like it.
 | One-color print, stamps, engraving | `brand/logo/symbol-mono-black.svg` or `-white.svg` |
 | Inline in UI at small sizes | `brand/logo/symbol-small.svg` |
 
+## Corners
+
+Product UI corners are fully square — `border-radius: 0` on cards, buttons, inputs, badges,
+dialogs, tables and navigation, after Infisical's Cipher system. Status is a square badge with a
+square dot. The only round thing in the interface is the Sintry eye mark itself; that contrast is
+the point. (Brand assets like the app-icon tile keep their own geometry.)
+
 ## Motion
 
 The mark's motion verb is **orbit and settle**: the rings rotate at slightly different speeds, gaps
