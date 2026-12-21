@@ -1107,3 +1107,9 @@ body{background:var(--bg);letter-spacing:-.01em}
   .lp-steps-line{width:100%}
   .lp-window-wrap:hover .lp-window{transform:none}
 }
+/* v9 polish: callouts clear of window content */
+.lp-callout{max-width:186px}
+.lp-callout-a{left:-96px;top:12%}
+.lp-callout-b{right:-96px;bottom:10%}
+@media (max-width:1420px){.lp-callout{display:none}}
+.lp-compare-sintry .mark{vertical-align:-4px;margin-right:7px}
