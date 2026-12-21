@@ -445,12 +445,14 @@ pre.code{background:var(--input);border:1px solid var(--line);border-radius:var(
 .lp-bars{position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:-1;
   -webkit-mask-image:radial-gradient(ellipse 90% 78% at 50% 42%,#000 30%,transparent 78%);
   mask-image:radial-gradient(ellipse 90% 78% at 50% 42%,#000 30%,transparent 78%)}
-.lp-bar{position:absolute;top:-32%;height:165%;width:118px;border-radius:999px;
+.lp-bar{position:absolute;top:-32%;height:165%;width:84px;border-radius:999px;
   transform:rotate(38deg);filter:blur(2px);
-  background:linear-gradient(180deg,transparent 4%,rgba(163,230,53,.0) 18%,#a3e635 42%,#65a30d 58%,rgba(20,40,4,.9) 82%,transparent 98%);
+  background:linear-gradient(90deg,rgba(20,40,4,.55),#84cc16 22%,#bef264 48%,#a3e635 62%,rgba(20,40,4,.75));
+  -webkit-mask-image:linear-gradient(180deg,transparent 6%,#000 34%,#000 66%,transparent 96%);
+  mask-image:linear-gradient(180deg,transparent 6%,#000 34%,#000 66%,transparent 96%);
   box-shadow:0 0 64px rgba(163,230,53,.35),inset 0 0 22px rgba(255,255,255,.35);opacity:.92}
-.lp-bar-0{left:16%;opacity:.34}.lp-bar-1{left:27%;opacity:.62}.lp-bar-2{left:38%}
-.lp-bar-3{left:49%}.lp-bar-4{left:60%;opacity:.78}.lp-bar-5{left:71%;opacity:.5}.lp-bar-6{left:82%;opacity:.28}
+.lp-bar-0{left:14%;opacity:.3}.lp-bar-1{left:25.5%;opacity:.55}.lp-bar-2{left:37%}
+.lp-bar-3{left:48.5%}.lp-bar-4{left:60%;opacity:.72}.lp-bar-5{left:71.5%;opacity:.46}.lp-bar-6{left:83%;opacity:.24}
 .lp-bars::after{content:"";position:absolute;inset:0;
   background:radial-gradient(720px 420px at 50% 46%,rgba(8,10,11,.42),transparent 70%)}
 .lp-hero-inner{max-width:900px;margin:0 auto;display:flex;flex-direction:column;align-items:center}
@@ -583,6 +585,7 @@ pre.code{background:var(--input);border:1px solid var(--line);border-radius:var(
   .lp-features{grid-template-columns:1fr}
   .lp-feature{min-height:0}
   .lp-nav-links{display:none}
+  .lp-nav-actions{margin-left:auto}
   .lp-mini-side{display:none}
   .lp-mini-main{padding:24px 20px}
   .lp-mini-size{display:none}
