@@ -15,6 +15,10 @@
   <a href="DESIGN.md">Design</a>
 </p>
 
+<p align="center">
+  <a href="https://github.com/shellhaki/sintry/actions/workflows/ci.yml"><img src="https://github.com/shellhaki/sintry/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+</p>
+
 ---
 
 ## What Sintry is
