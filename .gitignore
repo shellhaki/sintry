@@ -25,3 +25,6 @@ brand/png/
 .idea/
 .vscode/
 *.log
+
+# hstack working files
+.hstack/work/
