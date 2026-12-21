@@ -212,8 +212,7 @@ pre.code{background:var(--ink);border:1px solid var(--line);border-radius:var(--
 @media (max-width:720px){
   .main{padding:26px 16px 72px}
   .topbar-in{padding:8px 16px;gap:8px 10px;height:auto;flex-wrap:wrap}
-  .nav{order:3;flex-basis:100%}
-  .nav{margin-left:0;overflow-x:auto;scrollbar-width:none;flex:1;min-width:0}
+  .nav{order:3;flex:1 1 100%;margin-left:0;overflow-x:auto;scrollbar-width:none;min-width:0}
   .nav::-webkit-scrollbar{display:none}
   .nav a{padding:6px 10px;font-size:12.5px}
   .org-name{display:none}
