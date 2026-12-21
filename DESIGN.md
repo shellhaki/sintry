@@ -52,14 +52,17 @@ tabular figures in every table.
 | One-color print, stamps, engraving | `brand/logo/symbol-mono-black.svg` or `-white.svg` |
 | Inline in UI at small sizes | `brand/logo/symbol-small.svg` |
 
-## Corners and surfaces (v6)
+## Corners and surfaces (v7)
 
-Soft, glossy, floating — Raycast's design language adapted to Sintry: near-black canvas,
-rounded panels (10–22px), hairline borders, white primary actions, and lime used as
-atmosphere (diagonal light-bars, glow under the product window) plus the verified signal.
-The landing page leads with the product itself in a floating window; the dashboard uses the
-same floating-panel shell. Copy, mark and visuals are Sintry's own. (Supersedes the v4
-fully-square Cipher direction at Haki's request, 2026-12-21.)
+Landing and non-dashboard pages follow Neon's design language with Haki's Matcha Mesh
+gradient: light cream hero (`#F3F0DC`) with ink type over an animated gradient mesh
+(`#D4E0A8`, `#C9D98F`, `#A9C46C`, `#7D9C47`; 12s seamless loop, transform-only,
+paused offscreen, static under reduced motion), mono uppercase eyebrows, fine grid
+lines, then the dark product window below. The dashboard follows Supabase Studio's
+structure: flush shell, product-menu sidebar, breadcrumb header, surface/border ramp,
+xs/sm density, 6–8px radius, lime only as the verified signal. Copy, mark and visuals
+are Sintry's own. (Supersedes the v6 Raycast-gloss direction at Haki's request,
+2026-12-21.)
 
 ## Motion
 

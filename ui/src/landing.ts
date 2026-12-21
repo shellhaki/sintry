@@ -1,10 +1,9 @@
 import { h, healthBadge, icon, mark } from "./dom.ts";
 
 /**
- * Public landing page (v6). Design language adapted from Raycast's site
- * (floating pill nav, glossy diagonal light-bars, product window with
- * brand glow, bold-white/grey copy) with Sintry's own name, mark, lime
- * and copy throughout. No third-party text or assets.
+ * Public landing page (v7). Raycast-grade composition with a moving
+ * Matcha Mesh gradient hero (Haki's reference palette, 12s seamless
+ * loop), Sintry's own name, mark and copy throughout.
  */
 
 function scrollToId(id: string): () => void {
@@ -17,12 +16,26 @@ function navLink(label: string, target: string): HTMLElement {
   return link;
 }
 
-function lightBars(className: string): HTMLElement {
-  const bars = h("div", { class: `lp-bars ${className}`, "aria-hidden": "true" });
-  for (let i = 0; i < 7; i += 1) {
-    bars.append(h("span", { class: `lp-bar lp-bar-${i}` }));
+/**
+ * Matcha Mesh: animated gradient-mesh atmosphere (Haki's reference,
+ * 12s seamless loop). Layered blurred radial blobs in the five matcha
+ * colors drifting on transform-only keyframes; paused offscreen via
+ * IntersectionObserver; static under prefers-reduced-motion (CSS).
+ */
+function matchaMesh(className: string): HTMLElement {
+  const mesh = h("div", { class: `mesh ${className}`, "aria-hidden": "true" });
+  for (let i = 0; i < 6; i += 1) {
+    mesh.append(h("span", { class: `mesh-blob mesh-blob-${i}` }));
   }
-  return bars;
+  if (typeof IntersectionObserver !== "undefined") {
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        mesh.classList.toggle("mesh-paused", !entry.isIntersecting);
+      }
+    }, { rootMargin: "120px" });
+    observer.observe(mesh);
+  }
+  return mesh;
 }
 
 /** Live mini-render of the real dashboard inside a floating window frame. */
@@ -124,7 +137,7 @@ export function landingScreen(): HTMLElement {
 
     h("main", {},
       h("section", { class: "lp-hero" },
-        lightBars("lp-bars-hero"),
+        matchaMesh("mesh-hero"),
         h("div", { class: "lp-hero-inner" },
           h("p", { class: "lp-hero-pill" },
             h("span", { class: "health-dot health-dot-live", "aria-hidden": "true" }),
@@ -207,7 +220,7 @@ export function landingScreen(): HTMLElement {
               h("p", {}, answer))))),
 
       h("section", { class: "lp-final" },
-        lightBars("lp-bars-final"),
+        matchaMesh("mesh-final"),
         h("div", { class: "lp-final-inner" },
           mark(54),
           h("h2", { class: "lp-headline lp-headline-final" }, "Stop hoping.", h("br"), "Start knowing."),

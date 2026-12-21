@@ -605,3 +605,113 @@ pre.code{background:var(--input);border:1px solid var(--line);border-radius:var(
 }
 
 .lp-proof-check .icon{stroke-width:2.8}
+
+/* ---------- v7: Matcha Mesh landing (Neon-informed) + Supabase dashboard ---------- */
+/* Matcha Mesh palette (Haki reference): #F3F0DC cream, #D4E0A8, #C9D98F,
+   #A9C46C, #7D9C47. Animated gradient mesh, 12s seamless loop,
+   transform-only drift, paused offscreen, static for reduced motion. */
+.mesh{position:absolute;inset:0;overflow:hidden;pointer-events:none}
+.mesh-blob{position:absolute;border-radius:50%;filter:blur(56px);will-change:transform;
+  animation:mesh-drift 12s ease-in-out infinite}
+.mesh-paused .mesh-blob{animation-play-state:paused}
+.mesh-blob-0{width:62vw;height:62vw;left:-14vw;top:-30vw;
+  background:radial-gradient(circle at 38% 38%,#A9C46C,rgba(169,196,108,0) 68%)}
+.mesh-blob-1{width:54vw;height:54vw;right:-16vw;top:-24vw;animation-delay:-3s;
+  background:radial-gradient(circle at 42% 42%,#7D9C47,rgba(125,156,71,0) 68%)}
+.mesh-blob-2{width:48vw;height:48vw;left:22vw;top:6vw;animation-delay:-6s;
+  background:radial-gradient(circle at 45% 45%,#C9D98F,rgba(201,217,143,0) 70%)}
+.mesh-blob-3{width:44vw;height:44vw;right:10vw;bottom:-26vw;animation-delay:-2s;
+  background:radial-gradient(circle at 45% 45%,#D4E0A8,rgba(212,224,168,0) 70%)}
+.mesh-blob-4{width:36vw;height:36vw;left:-8vw;bottom:-18vw;animation-delay:-8s;
+  background:radial-gradient(circle at 45% 45%,#A9C46C,rgba(169,196,108,0) 70%)}
+.mesh-blob-5{width:30vw;height:30vw;left:44vw;bottom:-10vw;animation-delay:-10s;
+  background:radial-gradient(circle at 45% 45%,#F3F0DC,rgba(243,240,220,0) 72%)}
+@keyframes mesh-drift{
+  0%,100%{transform:translate3d(0,0,0) scale(1)}
+  33%{transform:translate3d(4.5vw,3vw,0) scale(1.09)}
+  66%{transform:translate3d(-3.5vw,5vw,0) scale(.94)}}
+@media (prefers-reduced-motion:reduce){.mesh-blob{animation:none}}
+
+/* Landing hero: light cream + ink type (Neon: mono eyebrow, tight huge
+   headline, fine grid lines, code-flavoured footnote). */
+.lp-hero{background:#F3F0DC;color:#17220f;padding:188px 24px 96px}
+.lp-hero::before{content:"";position:absolute;inset:0;pointer-events:none;
+  background:
+    linear-gradient(rgba(23,34,15,.055) 1px,transparent 1px),
+    linear-gradient(90deg,rgba(23,34,15,.055) 1px,transparent 1px);
+  background-size:72px 72px;
+  -webkit-mask-image:radial-gradient(ellipse 85% 75% at 50% 40%,#000 25%,transparent 78%);
+  mask-image:radial-gradient(ellipse 85% 75% at 50% 40%,#000 25%,transparent 78%)}
+.lp-hero .mesh{z-index:0}
+.lp-hero-inner{position:relative;z-index:1}
+.lp-hero-pill{border-color:rgba(23,34,15,.22);background:rgba(255,255,255,.5);color:#3d5220;
+  font-family:var(--mono);font-size:11px;letter-spacing:.14em;text-transform:uppercase}
+.lp-hero-pill .health-dot{background:#5c7a33;box-shadow:0 0 8px rgba(125,156,71,.7)}
+.lp-headline{color:#17220f;text-shadow:none}
+.lp-sub{color:#44502f;text-shadow:none}
+.lp-hero .btn-primary{background:#17220f;color:#F3F0DC;box-shadow:0 14px 34px rgba(60,80,35,.35)}
+.lp-hero .btn-primary:hover{background:#24351a}
+.lp-hero .btn-ghost{background:rgba(255,255,255,.45);border-color:rgba(23,34,15,.25);color:#17220f}
+.lp-hero .btn-ghost:hover{background:rgba(255,255,255,.72);border-color:rgba(23,34,15,.4)}
+.lp-footnote{color:#5a6b45;text-shadow:none}
+.lp-nav{background:rgba(243,240,220,.78);border-color:rgba(23,34,15,.14);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.7),0 18px 44px rgba(60,80,35,.18)}
+.lp-nav .brand{color:#17220f}
+.lp-nav-link{color:#44502f}
+.lp-nav-link:hover{color:#17220f;background:rgba(23,34,15,.06)}
+.lp-login{color:#44502f}.lp-login:hover{color:#17220f}
+.lp-nav-cta{background:#17220f;color:#F3F0DC}
+.lp-nav-cta:hover{background:#24351a}
+.lp-showcase{padding-top:64px}
+.lp-window-glow{background:radial-gradient(ellipse at center,rgba(169,196,108,.4),transparent 68%)}
+.lp-eyebrow{color:#A9C46C}
+.lp-final{background:#F3F0DC;color:#17220f;overflow:hidden}
+.lp-final .lp-headline{color:#17220f}
+.lp-final .lp-sub{color:#44502f}
+.lp-final .btn-primary{background:#17220f;color:#F3F0DC;box-shadow:0 14px 34px rgba(60,80,35,.35)}
+.lp-final .btn-primary:hover{background:#24351a}
+.lp-final .lp-footnote{color:#5a6b45}
+.lp-final-inner{position:relative;z-index:1}
+.lp-final-inner .mark{filter:drop-shadow(0 6px 18px rgba(92,122,51,.45))}
+.auth-wrap{background:
+  radial-gradient(760px 460px at 18% -10%,rgba(169,196,108,.34),transparent 62%),
+  radial-gradient(640px 420px at 88% 112%,rgba(125,156,71,.26),transparent 60%),
+  radial-gradient(520px 340px at 70% 8%,rgba(212,224,168,.16),transparent 62%),var(--bg)}
+
+/* Dashboard: Supabase Studio structure — flush shell, product-menu
+   sidebar, breadcrumb header, surface/border ramp, xs/sm density. */
+.shell{gap:0;padding:0;max-width:none;margin:0}
+.sidebar{top:0;height:100vh;width:248px;border:none;border-right:1px solid var(--line);
+  border-radius:0;background:#0c0e0f;box-shadow:none;padding:14px 10px 14px}
+.shell-main{border:none;border-radius:0;box-shadow:none;min-height:100vh;
+  background:#0e1011}
+.topbar{height:48px;padding:0 24px;background:rgba(14,16,17,.88)}
+.main{max-width:1200px;padding:28px 32px 88px}
+.workspace,.palette-trigger{border-radius:6px;background:rgba(255,255,255,.025);margin-bottom:8px}
+.workspace-avatar{border-radius:6px}
+.workspace-plan,.topbar-status{border-radius:6px}
+.side-item{border-radius:6px;min-height:30px;padding:5px 9px;font-size:13.5px;gap:9px}
+.side-section{font-size:10.5px;letter-spacing:.08em;padding:14px 9px 5px}
+.side-item[aria-current="page"]{background:rgba(255,255,255,.07);box-shadow:none}
+.btn{border-radius:6px;min-height:32px;padding:6px 12px;font-size:13px;box-shadow:none}
+.btn-primary{box-shadow:none}
+.ledger,.attention,.panel,.state,.skeleton{border-radius:8px;background:#101214;
+  box-shadow:none}
+.ledger th{padding:8px 14px;background:rgba(255,255,255,.025);font-size:10.5px}
+.ledger td{padding:10px 14px}
+.health,.pill{height:20px;padding:0 8px;font-size:11px}
+.input,select.input,textarea.input{border-radius:6px;min-height:34px}
+.notice,pre.code,.check-row,.provider-card{border-radius:8px}
+.dialog{border-radius:12px}
+.code-box{border-radius:8px}
+.toast{border-radius:8px}
+.palette{border-radius:12px}
+.verdict{font-size:clamp(24px,2.8vw,30px)}
+.page-title{font-size:20px}
+.section{margin-top:28px}
+@media (max-width:760px){
+  .main{padding:22px 16px 104px}
+  .topbar{padding:0 16px}
+  .ledger tbody tr{border-radius:8px}
+  .lp-hero{padding:150px 20px 76px}
+}
