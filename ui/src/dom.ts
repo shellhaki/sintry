@@ -83,6 +83,7 @@ const ICON_PATHS: Record<string, string[]> = {
   check: ["M20 6 9 17l-5-5"],
   x: ["M18 6 6 18", "m6 6 12 12"],
   chevron: ["m9 18 6-6-6-6"],
+  globe: ["M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Z", "M2 12h20", "M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z"],
 };
 
 /** 16px stroke icon (Lucide-style paths, ISC). Decorative; label lives beside it. */

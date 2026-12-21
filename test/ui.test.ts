@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { formatBytes, formatDuration, formatInterval, relativeTime, shortId, healthLabel } from "../ui/src/format.ts";
-import { parseRoute } from "../ui/src/router.ts";
+import { parseRoute, resolveRoute } from "../ui/src/router.ts";
 import { apiErrorMessage } from "../ui/src/api.ts";
 
 describe("formatBytes", () => {
@@ -62,6 +62,19 @@ describe("parseRoute", () => {
     expect(parseRoute("#/settings")).toEqual({ name: "settings" });
     expect(parseRoute("#/nope")).toEqual({ name: "not-found" });
     expect(parseRoute("#/databases/")).toEqual({ name: "not-found" });
+  });
+});
+describe("resolveRoute (landing stays reachable)", () => {
+  test("signed in: landing renders, login redirects to dashboard", () => {
+    expect(resolveRoute(parseRoute("#/welcome"), true)).toEqual({ kind: "render", route: { name: "landing" } });
+    expect(resolveRoute(parseRoute("#/login"), true)).toEqual({ kind: "redirect", to: "#/" });
+    expect(resolveRoute(parseRoute("#/"), true)).toEqual({ kind: "render", route: { name: "overview" } });
+  });
+  test("signed out: root and welcome render landing, app routes go to login", () => {
+    expect(resolveRoute(parseRoute("#/"), false)).toEqual({ kind: "render", route: { name: "landing" } });
+    expect(resolveRoute(parseRoute("#/welcome"), false)).toEqual({ kind: "render", route: { name: "landing" } });
+    expect(resolveRoute(parseRoute("#/login"), false)).toEqual({ kind: "render", route: { name: "login" } });
+    expect(resolveRoute(parseRoute("#/settings"), false)).toEqual({ kind: "redirect", to: "#/login" });
   });
 });
 describe("apiErrorMessage", () => {

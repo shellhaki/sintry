@@ -104,8 +104,11 @@ function monoLines(lines: string[]): HTMLElement {
     ...lines.map((line) => h("span", {}, line)));
 }
 
-export function landingScreen(): HTMLElement {
-  const heroCta = h("a", { class: "btn btn-primary lp-cta", href: "#/login" }, "Connect a database");
+export function landingScreen({ signedIn = false }: { signedIn?: boolean } = {}): HTMLElement {
+  // Signed-in visitors can view the landing too; their CTAs go to the app,
+  // not back through login.
+  const connectHref = signedIn ? "#/connect" : "#/login";
+  const heroCta = h("a", { class: "btn btn-primary lp-cta", href: connectHref }, "Connect a database");
   const proofLink = h("button", { class: "btn btn-ghost lp-cta", type: "button" }, "See how verification works");
   proofLink.addEventListener("click", scrollToId("verification"));
 
@@ -121,7 +124,7 @@ export function landingScreen(): HTMLElement {
   ];
 
   return h("div", { class: "landing" },
-    h("a", { class: "lp-skip", href: "#/login" }, "Skip to sign in"),
+    h("a", { class: "lp-skip", href: signedIn ? "#/" : "#/login" }, signedIn ? "Skip to dashboard" : "Skip to sign in"),
     h("header", { class: "lp-nav-wrap" },
       h("nav", { class: "lp-nav", "aria-label": "Sintry" },
         h("a", { class: "brand lp-brand", href: "#/welcome", "aria-label": "Sintry home" },
@@ -132,8 +135,8 @@ export function landingScreen(): HTMLElement {
           navLink("Providers", "providers"),
           navLink("FAQ", "faq")),
         h("div", { class: "lp-nav-actions" },
-          h("a", { class: "lp-login", href: "#/login" }, "Log in"),
-          h("a", { class: "btn btn-primary btn-small lp-nav-cta", href: "#/login" }, "Start free")))),
+          h("a", { class: "lp-login", href: signedIn ? "#/" : "#/login" }, signedIn ? "Dashboard" : "Log in"),
+          h("a", { class: "btn btn-primary btn-small lp-nav-cta", href: connectHref }, signedIn ? "Connect database" : "Start free")))),
 
     h("main", {},
       h("section", { class: "lp-hero" },
@@ -225,7 +228,7 @@ export function landingScreen(): HTMLElement {
           mark(54),
           h("h2", { class: "lp-headline lp-headline-final" }, "Stop hoping.", h("br"), "Start knowing."),
           h("p", { class: "lp-sub" }, "Connect a database and watch the first backup prove itself."),
-          h("a", { class: "btn btn-primary lp-cta", href: "#/login" }, "Connect a database"),
+          h("a", { class: "btn btn-primary lp-cta", href: connectHref }, "Connect a database"),
           h("p", { class: "lp-footnote" }, "email code sign-in · read-only role · your bucket")))),
 
     h("footer", { class: "lp-footer" },
@@ -234,6 +237,6 @@ export function landingScreen(): HTMLElement {
           mark(22), h("span", {}, "sintry")),
         h("p", {}, "Verified Postgres backups, in storage you control."),
         h("div", { class: "lp-footer-links" },
-          h("a", { href: "#/login" }, "Log in"),
-          h("a", { href: "#/login" }, "Connect a database")))));
+          h("a", { href: signedIn ? "#/" : "#/login" }, signedIn ? "Dashboard" : "Log in"),
+          h("a", { href: connectHref }, "Connect a database")))));
 }

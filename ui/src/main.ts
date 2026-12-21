@@ -5,7 +5,7 @@ import { databaseScreen } from "./detail.ts";
 import { connectScreen, loginScreen, overviewScreen, type Ctx } from "./screens.ts";
 import { alertsScreen, settingsScreen, storageScreen } from "./settings.ts";
 import { landingScreen } from "./landing.ts";
-import { navigate, parseRoute, type Route } from "./router.ts";
+import { navigate, parseRoute, resolveRoute, type Route } from "./router.ts";
 import { prefetch } from "./cache.ts";
 
 const root = document.getElementById("app");
@@ -117,6 +117,7 @@ function shell(route: Route, content: HTMLElement): HTMLElement {
       }, icon(item.icon), h("span", {}, item.label)))),
     h("div", { class: "side-foot" },
       h("a", { class: "btn btn-primary btn-block", href: "#/connect" }, icon("plus", 15), "Connect database"),
+      h("a", { class: "side-item", href: "#/welcome" }, icon("globe"), h("span", {}, "Landing page")),
       logout,
       h("p", { class: "side-note" }, "Healthy means restore-tested.")),
   );
@@ -172,16 +173,16 @@ function render(): void {
     return;
   }
 
-  if (!me) {
-    if (route.name === "overview" || route.name === "landing") {
-      root!.replaceChildren(landingScreen());
-      return;
-    }
-    if (route.name !== "login") navigate("#/login");
+  const decision = resolveRoute(route, me !== null);
+  if (decision.kind === "redirect") { navigate(decision.to); return; }
+  if (decision.route.name === "landing") {
+    root!.replaceChildren(landingScreen({ signedIn: me !== null }));
+    return;
+  }
+  if (decision.route.name === "login") {
     root!.replaceChildren(loginScreen({ setMe: (next) => { me = next; meChecked = true; } }));
     return;
   }
-  if (route.name === "login" || route.name === "landing") { navigate("#/"); return; }
 
   const content =
     route.name === "overview" ? overviewScreen(ctx)
