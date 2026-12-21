@@ -3,6 +3,7 @@
  * (wrangler [assets]) and the Bun dev server. Zero dependencies:
  * Bun.build bundles ui/src/main.ts; html/css are copied verbatim.
  * Generated files are gitignored; run `bun run build:ui` before deploy.
+ * Split deploy: SINTRY_API_BASE_URL=https://api.<domain> bun run build:ui
  */
 import { copyFile, mkdir, readdir } from "node:fs/promises";
 
@@ -13,6 +14,9 @@ const result = await Bun.build({
   naming: "app.js",
   minify: true,
   target: "browser",
+  define: {
+    __SINTRY_API_BASE__: JSON.stringify(process.env.SINTRY_API_BASE_URL ?? ""),
+  },
 });
 if (!result.success) {
   for (const log of result.logs) console.error(log);

@@ -5,6 +5,7 @@ import { databaseScreen } from "./detail.ts";
 import { connectButton, connectScreen, databasesScreen, integrationsScreen, loginScreen, openConnectDrawer, overviewScreen, type Ctx } from "./screens.ts";
 import { alertsScreen, settingsScreen, storageScreen } from "./settings.ts";
 import { landingScreen } from "./landing.ts";
+import { docsScreen } from "./docs.ts";
 import { navigate, parseRoute, resolveRoute, type Route } from "./router.ts";
 import { clearApiCache, swr } from "./cache.ts";
 
@@ -270,6 +271,11 @@ function secondarySidebar(route: Route): HTMLElement {
 }
 
 function render(): void {
+  // docs.<domain> serves the docs as its root experience (same deploy).
+  if (window.location.hostname.startsWith("docs.") &&
+      (window.location.hash === "" || window.location.hash === "#/")) {
+    window.location.hash = "#/docs";
+  }
   const route = parseRoute(window.location.hash);
   document.title = route.name === "login" ? "Sign in · Sintry" : "Sintry — verified Postgres backups";
 
@@ -285,6 +291,12 @@ function render(): void {
 
   const decision = resolveRoute(route, me !== null);
   if (decision.kind === "redirect") { navigate(decision.to); return; }
+  if (decision.route.name === "docs") {
+    document.title = "Docs · Sintry";
+    root!.replaceChildren(docsScreen(decision.route.page));
+    window.scrollTo({ top: 0 });
+    return;
+  }
   if (decision.route.name === "landing") {
     root!.replaceChildren(landingScreen({ signedIn: me !== null, onConnect: () => openConnectDrawer(ctx) }));
     return;

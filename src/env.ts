@@ -79,6 +79,24 @@ export const envSchema = z
     STORAGE_SECRET_ACCESS_KEY: optionalString,
     STORAGE_REGION: optionalString,
     APP_URL: optionalHttpUrl,
+    // Split deploy (frontend origin != API subdomain): extra exact origins
+    // allowed credentialed CORS, comma-separated. APP_URL's origin is
+    // always allowed. Wildcards are rejected by isHttpUrl parsing below.
+    CORS_ALLOWED_ORIGINS: optionalString.refine(
+      (v) =>
+        v === undefined ||
+        v.split(",").every((entry) => {
+          const trimmed = entry.trim();
+          return trimmed !== "" && isHttpUrl(trimmed) && !trimmed.includes("*");
+        }),
+      "CORS_ALLOWED_ORIGINS must be comma-separated http(s) origins, no wildcards",
+    ),
+    // Parent domain for the session cookie, e.g. ".sintry.nikka.boxd.sh",
+    // so api.<domain> sets a cookie the frontend host also sends.
+    SESSION_COOKIE_DOMAIN: optionalString.refine(
+      (v) => v === undefined || /^\.?[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(v),
+      "SESSION_COOKIE_DOMAIN must be a bare domain like .example.com",
+    ),
     SCRATCH_DATABASE_URL: optionalPostgresUrl,
     PORT: optionalString.refine(
       (v) => v === undefined || (/^\d+$/.test(v) && Number(v) >= 1 && Number(v) <= 65535),

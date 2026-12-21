@@ -51,32 +51,100 @@ bun test               # full suite (Postgres integration tests skip without SIN
 bun run typecheck
 ```
 
-## Deploy
+## Deploy runbook
 
-API (Cloudflare Workers):
+Topology (decided 2026-12-21): frontend + docs on Cloudflare, API on
+Cloudflare Workers, backup/verify worker in Docker on the boxd machine,
+managed bucket on Cloudflare R2. Hostnames for now (real domain later):
+frontend `sintry.nikka.boxd.sh`, docs `docs.sintry.nikka.boxd.sh`,
+api `api.sintry.nikka.boxd.sh`. Caveat: boxd.sh is not a Cloudflare zone
+we control, so those hostnames cannot be Worker custom domains yet —
+interim same-origin deploy (workers.dev / boxd proxy) works with the same
+code; attach custom domains when a real domain lands in Cloudflare.
+Docs ship in the same SPA: `#/docs` everywhere, root experience on
+`docs.*` hostnames (hostname routing in `ui/src/main.ts`).
+
+### 0. Merge order (done 2026-12-21)
+
+PR #1 `feat/backend` -> `main`, then PR #2 `feat/ui` retargeted to `main`
+and merged. CI green on both. Deploy from `main` only.
+
+### 1. Secrets (Envi -> targets)
+
+Values live in Envi (Sintry / default), filled by Haki. Names:
+`DATABASE_URL`, `DATABASE_URL_DIRECT`, `SINTRY_MASTER_KEY`,
+`SESSION_SECRET`, `EMAIL_PROVIDER_API_KEY`, `ALERT_FROM_EMAIL`,
+`STORAGE_ENDPOINT` (`https://<account-id>.r2.cloudflarestorage.com`),
+`STORAGE_BUCKET`, `STORAGE_ACCESS_KEY_ID`, `STORAGE_SECRET_ACCESS_KEY`,
+`STORAGE_REGION=auto`, `APP_URL=https://sintry.nikka.boxd.sh`,
+`SCRATCH_DATABASE_URL` (worker only).
+
+### 2. Migrate the control plane
 
 ```bash
-bunx wrangler secret put DATABASE_URL
-bunx wrangler secret put DATABASE_URL_DIRECT
-bunx wrangler secret put SINTRY_MASTER_KEY
-bunx wrangler secret put SESSION_SECRET
-# optional secrets the same way
+bun install
+# inject DATABASE_URL_DIRECT from Envi into the shell, then:
+bun run db:migrate
+```
+
+### 3. API Worker (Cloudflare)
+
+```bash
+bunx wrangler login
+for n in DATABASE_URL DATABASE_URL_DIRECT SINTRY_MASTER_KEY SESSION_SECRET \
+         EMAIL_PROVIDER_API_KEY ALERT_FROM_EMAIL STORAGE_ENDPOINT \
+         STORAGE_BUCKET STORAGE_ACCESS_KEY_ID STORAGE_SECRET_ACCESS_KEY \
+         STORAGE_REGION; do bunx wrangler secret put "$n"; done
+bun run build:ui   # assets fallback; split frontend builds separately below
 bunx wrangler deploy
 ```
 
-Run `bun run db:migrate` against the production Neon database before first deploy.
+`wrangler.toml` vars already carry `APP_URL`, `CORS_ALLOWED_ORIGINS`
+(docs origin; APP_URL origin is automatic) and `SESSION_COOKIE_DOMAIN=
+.sintry.nikka.boxd.sh` for the split. Interim same-origin deploy: clear
+`SESSION_COOKIE_DOMAIN` and set `APP_URL` to the origin in use, or login
+cookies will be rejected for domain mismatch. Cron trigger `*/5` ships
+with the Worker (scheduler tick).
 
-Worker (any Docker host; small VPS for MVP):
+### 4. Frontend + docs (Cloudflare)
+
+```bash
+SINTRY_API_BASE_URL=https://api.sintry.nikka.boxd.sh bun run build:ui
+# deploy public/ as a static-assets Worker or Pages project, e.g.:
+bunx wrangler pages deploy public --project-name sintry
+```
+
+Attach `sintry.nikka.boxd.sh` + `docs.sintry.nikka.boxd.sh` when DNS
+control exists (real domain in Cloudflare, or boxd subdomain proxies
+`boxd machine proxy new docs --port <port>` for preview). The SPA serves
+landing, dashboard and docs from one bundle; `docs.*` opens at `#/docs`.
+
+### 5. Worker (boxd machine, Docker)
 
 ```bash
 docker build -t sintry-worker .
-docker run --env-file <injected-by-envi> sintry-worker
+docker run -d --restart unless-stopped --name sintry-worker \
+  --env-file <injected-by-envi> sintry-worker
 ```
 
-The worker needs outbound access to customer databases (publish its egress IPs for
-allowlisting) and a scratch Postgres via `SCRATCH_DATABASE_URL`. Verification
-currently uses one scratch database, so run a single verify-capable worker until
-per-job scratch containers land.
+Env must include everything in step 1 including `SCRATCH_DATABASE_URL`
+(throwaway Postgres for verification restores; one verify at a time).
+Publish the machine's egress IPs for customer allowlisting. Never set
+`SINTRY_ALLOW_PRIVATE_HOSTS` in production.
+
+### 6. Smoke tests
+
+```bash
+curl -s https://api.sintry.nikka.boxd.sh/health
+curl -si -X OPTIONS https://api.sintry.nikka.boxd.sh/v1/me \
+  -H 'Origin: https://sintry.nikka.boxd.sh' \
+  -H 'Access-Control-Request-Method: GET' | grep -i access-control
+```
+
+Then in a browser: landing loads, Docs link opens docs, sign in with an
+email code, connect a throwaway database, Back up now, confirm the
+backup reaches verified, download it, restore it to a scratch target,
+and confirm an alert webhook test delivers.
 
 ## Not verified yet
 
@@ -88,7 +156,8 @@ per-job scratch containers land.
 - Cloudflare Workers deploy and cron trigger.
 - Email delivery (Resend-style API assumed).
 - Known limits: test-connection is parse+warnings only (live test deferred to
-  worker), no CORS. SSRF guards block private/loopback/metadata IP literals
+  worker), credentialed CORS is exact-origin only (APP_URL +
+  CORS_ALLOWED_ORIGINS). SSRF guards block private/loopback/metadata IP literals
   and internal names at create and dispatch time, but do not resolve DNS, so
   a public name resolving to a private address (rebinding) is not caught.
   Cooldowns (test-connection, storage/webhook test, download) are in-memory

@@ -15,6 +15,7 @@ import { validateHttpUrlTarget } from "../ssrf.ts";
 import { decodeCursor, pageOf, type Cursor } from "../pagination.ts";
 import { deliverWebhook } from "../webhooks.ts";
 import { S3Storage } from "../storage/index.ts";
+import { allowedOrigins, sessionCookieOptions } from "../deploy-config.ts";
 
 /**
  * Sintry HTTP API (Cloudflare Workers / Bun dev). Routes under /v1.
@@ -858,6 +859,35 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
     c.json({ error: { code: "not_found", message: "That route does not exist." } }, 404),
   );
 
+  // -- CORS (split deploy: frontend origin -> api subdomain) ------------------
+  // Exact-origin allowlist only (APP_URL + CORS_ALLOWED_ORIGINS), credentialed.
+  // Runs before CSRF/auth so preflights and error responses carry the headers.
+  const corsOrigins = allowedOrigins(env);
+  app.use("*", async (c, next: Next) => {
+    const origin = c.req.header("origin");
+    const allowed = origin !== undefined && corsOrigins.has(origin);
+    if (c.req.method.toUpperCase() === "OPTIONS" && origin) {
+      if (!allowed) return c.body(null, 403);
+      return new Response(null, {
+        status: 204,
+        headers: {
+          "access-control-allow-origin": origin,
+          "access-control-allow-credentials": "true",
+          "access-control-allow-methods": "GET, POST, PATCH, PUT, DELETE, OPTIONS",
+          "access-control-allow-headers": "content-type",
+          "access-control-max-age": "86400",
+          vary: "Origin",
+        },
+      });
+    }
+    await next();
+    if (allowed && origin) {
+      c.header("access-control-allow-origin", origin);
+      c.header("access-control-allow-credentials", "true");
+      c.header("vary", "Origin");
+    }
+  });
+
   // -- security headers, CSRF, body size --------------------------------------
   app.use("*", async (c, next: Next) => {
     const method = c.req.method.toUpperCase();
@@ -871,8 +901,7 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
         let originHost: string | null = null;
         try { originHost = new URL(origin).host; } catch { originHost = null; }
         const host = c.req.header("host");
-        const appHost = env.APP_URL ? safeHost(env.APP_URL) : null;
-        if (!originHost || (originHost !== host && originHost !== appHost)) {
+        if (!originHost || (originHost !== host && !corsOrigins.has(origin))) {
           throw new SintryError("csrf_blocked", "Cross-origin requests are not allowed.", 403);
         }
       }
@@ -1095,11 +1124,8 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
     );
     const signature = await hmacHex(env.SESSION_SECRET, `cookie:${token}`);
     setCookie(c, SESSION_COOKIE, `${token}.${signature}`, {
-      httpOnly: true,
-      path: "/",
-      sameSite: "Lax",
+      ...sessionCookieOptions(env),
       maxAge: SESSION_TTL_MS / 1000,
-      secure: !(env.APP_URL ?? "").startsWith("http://"),
     });
     const org = await getOrg(user.org_id);
     await db.query(
@@ -1137,7 +1163,10 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
         ).catch(() => {});
       }
     }
-    deleteCookie(c, SESSION_COOKIE, { path: "/" });
+    deleteCookie(c, SESSION_COOKIE, {
+      path: "/",
+      ...(env.SESSION_COOKIE_DOMAIN ? { domain: env.SESSION_COOKIE_DOMAIN } : {}),
+    });
     return c.json({ message: "Signed out." });
   });
 

@@ -1,4 +1,11 @@
 import type { HealthState } from "./format.ts";
+import { resolveApiUrl } from "./api-url.ts";
+
+// Injected at build time by scripts/build-ui.ts (SINTRY_API_BASE_URL).
+// "" = same-origin (preview/dev/single-Worker); production split sets
+// e.g. "https://api.sintry.nikka.boxd.sh".
+declare const __SINTRY_API_BASE__: string;
+const API_BASE = typeof __SINTRY_API_BASE__ === "string" ? __SINTRY_API_BASE__ : "";
 
 export interface User { id: string; email: string; name: string | null; role: string }
 export interface Org { id: string; name: string; plan: string }
@@ -99,9 +106,9 @@ function apiErrorCode(body: unknown): string {
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(path, {
+    response = await fetch(resolveApiUrl(path, API_BASE), {
       ...init,
-      credentials: "same-origin",
+      credentials: "include",
       headers: { "content-type": "application/json", ...(init.headers ?? {}) },
     });
   } catch {

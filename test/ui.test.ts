@@ -59,6 +59,8 @@ describe("parseRoute", () => {
     expect(parseRoute("#/connect")).toEqual({ name: "connect" });
     expect(parseRoute("#/databases/abc-123")).toEqual({ name: "database", id: "abc-123" });
     expect(parseRoute("#/storage")).toEqual({ name: "storage" });
+    expect(parseRoute("#/docs")).toEqual({ name: "docs", page: "home" });
+    expect(parseRoute("#/docs/api")).toEqual({ name: "docs", page: "api" });
     expect(parseRoute("#/integrations")).toEqual({ name: "integrations" });
     expect(parseRoute("#/databases/abc-123/settings")).toEqual({ name: "database", id: "abc-123", tab: "settings" });
     expect(parseRoute("#/alerts")).toEqual({ name: "alerts" });
@@ -80,6 +82,7 @@ describe("resolveRoute (landing stays reachable)", () => {
     expect(resolveRoute(parseRoute("#/welcome"), false)).toEqual({ kind: "render", route: { name: "landing" } });
     expect(resolveRoute(parseRoute("#/login"), false)).toEqual({ kind: "render", route: { name: "login" } });
     expect(resolveRoute(parseRoute("#/settings"), false)).toEqual({ kind: "redirect", to: "#/login" });
+    expect(resolveRoute(parseRoute("#/docs/api"), false)).toEqual({ kind: "render", route: { name: "docs", page: "api" } });
   });
 });
 describe("apiErrorMessage", () => {

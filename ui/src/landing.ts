@@ -1,4 +1,5 @@
 import { h, healthBadge, icon, mark } from "./dom.ts";
+import { docsHref } from "./docs.ts";
 
 /**
  * Public landing (v12). Structure/style mapped slot-for-slot from the
@@ -381,6 +382,7 @@ export function landingScreen({ signedIn = false, onConnect }: { signedIn?: bool
         h("div", { class: "sb-nav-links" },
           navLink("Product", "product"),
           navLink("Developers", "code"),
+          h("a", { class: "sb-nav-link", href: docsHref() }, "Docs"),
           navLink("Examples", "examples"),
           navLink("FAQ", "faq")),
         h("div", { class: "sb-nav-actions" },

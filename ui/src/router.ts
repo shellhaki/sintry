@@ -1,7 +1,7 @@
 export type Route =
   | { name: "overview" } | { name: "databases" } | { name: "login" } | { name: "landing" } | { name: "connect" }
   | { name: "database"; id: string; tab?: "settings" } | { name: "storage" } | { name: "integrations" }
-  | { name: "alerts" } | { name: "settings"; section: SettingsSection } | { name: "not-found" };
+  | { name: "alerts" } | { name: "settings"; section: SettingsSection } | { name: "docs"; page: string } | { name: "not-found" };
 
 export type SettingsSection = "preferences" | "team" | "connections" | "audit";
 
@@ -10,6 +10,9 @@ export function parseRoute(hash: string): Route {
   if (path === "/") return { name: "overview" };
   if (path === "/login") return { name: "login" };
   if (path === "/welcome") return { name: "landing" };
+  if (path === "/docs") return { name: "docs", page: "home" };
+  const docsMatch = /^\/docs\/([a-z0-9-]+)$/.exec(path);
+  if (docsMatch?.[1]) return { name: "docs", page: docsMatch[1] };
   if (path === "/databases") return { name: "databases" };
   if (path === "/connect") return { name: "connect" };
   if (path === "/storage") return { name: "storage" };
@@ -38,6 +41,7 @@ export type RouteDecision =
  */
 export function resolveRoute(route: Route, signedIn: boolean): RouteDecision {
   if (!signedIn) {
+    if (route.name === "docs") return { kind: "render", route };
     if (route.name === "overview" || route.name === "landing") {
       return { kind: "render", route: { name: "landing" } };
     }
