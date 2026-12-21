@@ -45,7 +45,7 @@ button{font-family:inherit;cursor:pointer}
   .mark-spin .ring-a,.mark-spin .ring-b,.mark-pulse{animation:none}
   *{transition:none!important;animation-duration:.01ms!important}
 }
-.kbd{font-family:var(--mono);font-size:10.5px;line-height:1;color:var(--tertiary);
+.kbd{font-family:var(--sans);font-size:10.5px;line-height:1;color:var(--tertiary);
   background:var(--raised);border:1px solid var(--line-strong);border-bottom-width:2px;
   border-radius:4px;padding:3px 5px}
 .kbd-row{display:inline-flex;gap:3px;margin-left:auto}
@@ -237,8 +237,8 @@ pre.code{background:#0a0a0c;border:1px solid var(--line);border-radius:var(--rad
   background:radial-gradient(900px 560px at 85% 42%,rgba(163,230,53,.055),transparent 60%),
              radial-gradient(700px 500px at 0% 110%,rgba(255,255,255,.03),transparent 60%)}
 .login-hero .rings-bg{position:absolute;right:-300px;top:50%;transform:translateY(-50%);pointer-events:none}
-.login-hero .rings-bg path{stroke:rgba(255,255,255,.13)}
-.login-hero .rings-bg circle{fill:var(--lime)}
+.login-hero .rings-bg path{stroke:rgba(255,255,255,.1);stroke-width:5}
+.login-hero .rings-bg circle{fill:var(--lime);r:11px}
 .login-hero h1{position:relative;font-size:clamp(38px,4.8vw,58px);line-height:1.04;letter-spacing:-.042em;
   font-weight:600;max-width:580px;margin-top:auto}
 .login-hero h1 .accent{color:var(--lime)}
@@ -349,3 +349,6 @@ pre.code{background:#0a0a0c;border:1px solid var(--line);border-radius:var(--rad
   .mobile-connect{color:var(--text)}
   .toast{bottom:96px}
 }
+
+.big-mark .mark{width:58px;height:58px}
+.attention-row .mark path{stroke-width:11}
