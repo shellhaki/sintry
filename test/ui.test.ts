@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import { formatBytes, formatDuration, formatInterval, relativeTime, shortId, healthLabel } from "../ui/src/format.ts";
 import { parseRoute, resolveRoute } from "../ui/src/router.ts";
 import { apiErrorMessage } from "../ui/src/api.ts";
-import { nextThemePref, parseThemePref, resolveTheme } from "../ui/src/theme.ts";
 
 describe("formatBytes", () => {
   test("null and zero", () => { expect(formatBytes(null)).toBe("—"); expect(formatBytes(0)).toBe("0 B"); });
@@ -191,21 +190,3 @@ describe("computeOverview (v12 metrics)", () => {
   });
 });
 
-describe("theme", () => {
-  test("parse falls back to system", () => {
-    expect(parseThemePref("dark")).toBe("dark");
-    expect(parseThemePref("light")).toBe("light");
-    expect(parseThemePref("bogus")).toBe("system");
-    expect(parseThemePref(null)).toBe("system");
-  });
-  test("resolve honors explicit pref over system", () => {
-    expect(resolveTheme("dark", false)).toBe("dark");
-    expect(resolveTheme("light", true)).toBe("light");
-    expect(resolveTheme("system", true)).toBe("dark");
-    expect(resolveTheme("system", false)).toBe("light");
-  });
-  test("toggle flips resolved", () => {
-    expect(nextThemePref("dark")).toBe("light");
-    expect(nextThemePref("light")).toBe("dark");
-  });
-});

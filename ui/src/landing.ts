@@ -1,9 +1,8 @@
 import { h, healthBadge, icon, mark } from "./dom.ts";
-import { themeToggle } from "./theme.ts";
 
 /**
  * Public landing (v12). Structure/style mapped slot-for-slot from the
- * Supabase.com landing as measured live 2026-12-21 (light theme,
+ * Supabase.com landing as measured live 2026-12-21 (dark theme,
  * #fdfdfd canvas, hairline cards r16, bright-green primary #3ecf8e,
  * two-tone 46px hero, bento, logo band, tabbed showcase, code window,
  * examples, stories, community wall, open source, final CTA, rich
@@ -399,7 +398,6 @@ export function landingScreen({ signedIn = false, onConnect }: { signedIn?: bool
           navLink("Docs", "examples"),
           navLink("Blog", "community")),
         h("div", { class: "sb-nav-actions" },
-          themeToggle("sb-theme-toggle"),
           h("a", { class: "sb-github", href: REPO, target: "_blank", rel: "noreferrer",
             "aria-label": "Sintry on GitHub" }, icon("code", 16), h("span", {}, "GitHub")),
           signedIn
@@ -593,7 +591,7 @@ export function landingScreen({ signedIn = false, onConnect }: { signedIn?: bool
               ...links.map(([label, target]) => navLink(label, target, "sb-footer-link"))))),
         h("div", { class: "sb-footer-base" },
           h("p", {}, "© 2026 Sintry. Healthy means restore-tested — never assumed."),
-          h("p", { class: "sb-theme-note" }, icon("check", 14), " Light and dark, your call")))),
+          h("p", { class: "sb-theme-note" }, icon("check", 14), " Restore-tested, every copy")))),
   );
 
   // Example guide buttons scroll to the code examples for that stack.
