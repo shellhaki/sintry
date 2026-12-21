@@ -266,6 +266,131 @@ export function textInput(attrs: Attrs): HTMLInputElement {
   return h("input", { class: "input", ...attrs }) as HTMLInputElement;
 }
 
+export interface SelectOption { value: string; label: string }
+export type CustomSelect = HTMLElement & {
+  value: string;
+  setOptions: (options: SelectOption[], value?: string) => void;
+};
+
+let selectSeq = 0;
+
+/** Advanced custom dropdown replacing native <select> everywhere:
+ *  dark listbox, check mark, hover/keyboard (arrows, Home/End, Enter,
+ *  Esc, typeahead), focus ring, animated open, full ARIA combobox. */
+export function customSelect(opts: {
+  id?: string;
+  class?: string;
+  ariaLabel?: string;
+  options: SelectOption[];
+  value?: string;
+  placeholder?: string;
+}): CustomSelect {
+  const uid = `cs-${++selectSeq}`;
+  let options = opts.options;
+  let value = opts.value ?? options[0]?.value ?? "";
+  let open = false;
+  let active = Math.max(0, options.findIndex((o) => o.value === value));
+  let typeBuf = "";
+  let typeAt = 0;
+
+  const label = h("span", { class: "cs-label" });
+  const trigger = h("button", {
+    type: "button", class: "input cs-trigger",
+    ...(opts.id ? { id: opts.id } : {}),
+    role: "combobox", "aria-haspopup": "listbox", "aria-expanded": "false",
+    "aria-controls": `${uid}-list`,
+    ...(opts.ariaLabel ? { "aria-label": opts.ariaLabel } : {}),
+  }, label, h("span", { class: "cs-chevron", "aria-hidden": "true" }, icon("chevrons", 14))) as HTMLButtonElement;
+  const list = h("ul", { class: "cs-list", id: `${uid}-list`, role: "listbox",
+    ...(opts.ariaLabel ? { "aria-label": opts.ariaLabel } : {}) });
+  const wrap = h("div", { class: `cs${opts.class ? ` ${opts.class}` : ""}` }, trigger, list) as CustomSelect;
+
+  const paintLabel = () => {
+    label.textContent = options.find((o) => o.value === value)?.label ?? opts.placeholder ?? "";
+    label.classList.toggle("cs-placeholder", !options.some((o) => o.value === value));
+  };
+  const paintList = () => {
+    list.replaceChildren(...options.map((o, i) => {
+      const selected = o.value === value;
+      const item = h("li", {
+        class: `cs-option${selected ? " cs-selected" : ""}${i === active ? " cs-active" : ""}`,
+        id: `${uid}-opt-${i}`, role: "option", "aria-selected": String(selected),
+      }, h("span", { class: "cs-option-label" }, o.label),
+        selected ? h("span", { class: "cs-check", "aria-hidden": "true" }, icon("check", 14)) : null);
+      item.addEventListener("mousedown", (e) => { e.preventDefault(); choose(i); });
+      item.addEventListener("mousemove", () => { if (active !== i) { active = i; paintList(); } });
+      return item;
+    }));
+    trigger.setAttribute("aria-activedescendant", open && options[active] ? `${uid}-opt-${active}` : "");
+    list.children[active]?.scrollIntoView({ block: "nearest" });
+  };
+  const setOpen = (next: boolean) => {
+    open = next;
+    wrap.classList.toggle("cs-open", open);
+    trigger.setAttribute("aria-expanded", String(open));
+    if (open) {
+      active = Math.max(0, options.findIndex((o) => o.value === value));
+      paintList();
+      document.addEventListener("mousedown", onOutside, true);
+    } else {
+      trigger.removeAttribute("aria-activedescendant");
+      document.removeEventListener("mousedown", onOutside, true);
+    }
+  };
+  const onOutside = (e: MouseEvent) => { if (!wrap.contains(e.target as Node)) setOpen(false); };
+  const choose = (i: number) => {
+    const next = options[i];
+    if (!next) return;
+    const changed = next.value !== value;
+    value = next.value;
+    paintLabel();
+    setOpen(false);
+    trigger.focus();
+    if (changed) wrap.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  const move = (delta: number) => {
+    if (!options.length) return;
+    active = (active + delta + options.length) % options.length;
+    paintList();
+  };
+
+  trigger.addEventListener("click", () => setOpen(!open));
+  trigger.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!open) setOpen(true); else move(e.key === "ArrowDown" ? 1 : -1);
+    } else if (e.key === "Home" || e.key === "End") {
+      if (open) { e.preventDefault(); active = e.key === "Home" ? 0 : options.length - 1; paintList(); }
+    } else if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      if (open) choose(active); else setOpen(true);
+    } else if (e.key === "Escape") {
+      if (open) { e.preventDefault(); e.stopPropagation(); setOpen(false); }
+    } else if (e.key === "Tab") {
+      setOpen(false);
+    } else if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      const now = Date.now();
+      typeBuf = now - typeAt > 600 ? e.key.toLowerCase() : typeBuf + e.key.toLowerCase();
+      typeAt = now;
+      const found = options.findIndex((o) => o.label.toLowerCase().startsWith(typeBuf));
+      if (found >= 0) { if (!open) setOpen(true); active = found; paintList(); }
+    }
+  });
+
+  Object.defineProperty(wrap, "value", {
+    get: () => value,
+    set: (v: string) => { value = v; paintLabel(); if (open) paintList(); },
+  });
+  wrap.setOptions = (next, nextValue) => {
+    options = next;
+    value = nextValue ?? (options.some((o) => o.value === value) ? value : options[0]?.value ?? "");
+    paintLabel();
+    if (open) paintList();
+  };
+  paintLabel();
+  return wrap;
+}
+
 export function busyButton(button: HTMLButtonElement, busy: boolean, busyLabel?: string): void {
   if (busy) {
     button.dataset.label = button.textContent ?? "";

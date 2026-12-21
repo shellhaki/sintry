@@ -1,6 +1,6 @@
 import { api, ApiError, roleAtLeast, type Backup, type Database, type Policy, type Verification } from "./api.ts";
 import type { Ctx } from "./screens.ts";
-import { busyButton, emptyState, errorState, field, h, healthBadge, mark, openDialog, openSheet, spinner, textInput, toast } from "./dom.ts";
+import { busyButton, customSelect, emptyState, errorState, field, h, healthBadge, mark, openDialog, openSheet, spinner, textInput, toast } from "./dom.ts";
 import { absoluteTime, formatBytes, formatDuration, formatInterval, relativeTime, shortId, titleCaseRule } from "./format.ts";
 import { navigate } from "./router.ts";
 import { apiCache, swr } from "./cache.ts";
@@ -201,21 +201,21 @@ function backupsTab(
 function policyTab(db: Database, policy: Policy, rerender: () => void, ctx: Ctx): HTMLElement {
   const number = (id: string, value: number, min: number, max: number) =>
     textInput({ id, type: "number", value: String(value), min: String(min), max: String(max), required: true });
-  const interval = h("select", { id: "p-interval", class: "input" },
-    ...[[15, "Every 15 minutes"], [60, "Hourly"], [360, "Every 6 hours"], [720, "Every 12 hours"], [1440, "Daily"], [10080, "Weekly"]]
-      .map(([value, label]) => h("option", { value: String(value), ...(value === db.intervalMinutes ? { selected: true } : {}) }, String(label))),
-  ) as HTMLSelectElement;
+  const interval = customSelect({ id: "p-interval", ariaLabel: "Backup interval",
+    value: String(db.intervalMinutes),
+    options: [[15, "Every 15 minutes"], [60, "Hourly"], [360, "Every 6 hours"], [720, "Every 12 hours"], [1440, "Daily"], [10080, "Weekly"]]
+      .map(([value, label]) => ({ value: String(value), label: String(label) })) });
   const floor = number("p-floor", policy.intervalFloorMinutes, 15, 10080);
   const keepAll = number("p-keepall", policy.retention.keepAllHours, 0, 8784);
   const daily = number("p-daily", policy.retention.dailyDays, 0, 3660);
   const weekly = number("p-weekly", policy.retention.weeklyWeeks, 0, 520);
   const monthly = number("p-monthly", policy.retention.monthlyMonths, 0, 240);
-  const mode = h("select", { id: "p-mode", class: "input" },
-    h("option", { value: "every", ...(policy.verificationMode === "every" ? { selected: true } : {}) },
-      "Verify every backup (recommended)"),
-    h("option", { value: "sampled", ...(policy.verificationMode === "sampled" ? { selected: true } : {}) },
-      "Sampled verification"),
-  ) as HTMLSelectElement;
+  const mode = customSelect({ id: "p-mode", ariaLabel: "Verification",
+    value: policy.verificationMode,
+    options: [
+      { value: "every", label: "Verify every backup (recommended)" },
+      { value: "sampled", label: "Sampled verification" },
+    ] });
   const errorBox = h("div", {});
   const save = h("button", { class: "btn btn-primary", type: "submit" }, "Save policy") as HTMLButtonElement;
 

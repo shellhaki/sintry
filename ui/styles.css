@@ -2081,3 +2081,32 @@ html[data-theme="dark"] .landing.sb,.landing.sb{--sb-bg:#171717;--sb-card:#1c1c1
   .docs-top-search{display:none}
   .docs-top-link{display:none}
 }
+
+/* Custom dropdown (replaces native select everywhere) */
+.cs{position:relative;width:100%}
+.cs-trigger{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;
+  text-align:left;cursor:pointer;color:var(--text);font:inherit;font-size:14px;padding:6px 12px}
+.cs-trigger:hover{border-color:var(--line-hover)}
+.cs-trigger:focus-visible,.cs-open .cs-trigger{border-color:rgba(62,207,142,.6);outline:none;
+  box-shadow:0 0 0 3px rgba(62,207,142,.18)}
+.cs-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cs-placeholder{color:var(--faint)}
+.cs-chevron{display:flex;color:var(--tertiary);flex:none;transition:transform .18s ease}
+.cs-open .cs-chevron{transform:rotate(180deg)}
+.cs-list{position:absolute;left:0;right:0;top:calc(100% + 6px);z-index:70;margin:0;padding:5px;
+  list-style:none;background:#1c1e1d;border:1px solid rgba(237,239,238,.16);border-radius:10px;
+  box-shadow:0 18px 44px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.05);
+  max-height:264px;overflow-y:auto;opacity:0;transform:translateY(-4px) scale(.99);
+  transform-origin:top center;pointer-events:none;visibility:hidden;
+  transition:opacity .16s ease,transform .16s ease,visibility .16s}
+.cs-open .cs-list{opacity:1;transform:none;pointer-events:auto;visibility:visible}
+.cs-option{display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:8px 10px;border-radius:7px;font-size:14px;color:#d6d8d7;cursor:pointer;white-space:nowrap}
+.cs-option-label{overflow:hidden;text-overflow:ellipsis}
+.cs-active{background:rgba(237,239,238,.08);color:#edefee}
+.cs-selected{color:#edefee;font-weight:550}
+.cs-check{display:flex;color:#3ecf8e;flex:none}
+.cs.toolbar-select{width:auto;flex:none}
+.cs.toolbar-select .cs-trigger{min-height:36px;border-radius:8px;font-size:13.5px;background:var(--surface)}
+.cs.toolbar-select .cs-list{right:auto;min-width:100%;width:max-content;max-width:280px}
+@media (prefers-reduced-motion:reduce){.cs-list,.cs-chevron{transition:none}}

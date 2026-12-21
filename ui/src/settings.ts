@@ -1,6 +1,6 @@
 import { api, ApiError, roleAtLeast, type StorageTarget, type TeamInvite, type TeamMember } from "./api.ts";
 import type { Ctx } from "./screens.ts";
-import { busyButton, emptyState, errorState, field, h, healthBadge, icon, mark, openDialog, openSheet, spinner, textInput, toast } from "./dom.ts";
+import { busyButton, customSelect, emptyState, errorState, field, h, healthBadge, icon, mark, openDialog, openSheet, spinner, textInput, toast } from "./dom.ts";
 import { absoluteTime, relativeTime, shortId, titleCaseRule } from "./format.ts";
 import { navigate, type SettingsSection } from "./router.ts";
 import { swr } from "./cache.ts";
@@ -347,10 +347,10 @@ export function settingsScreen(ctx: Ctx, section: SettingsSection = "preferences
       const openInvite = (invoker: HTMLElement) => {
         const email = textInput({ id: "invite-email", type: "email",
           placeholder: "teammate@example.com", autocomplete: "off", required: true });
-        const role = h("select", { class: "input", id: "invite-role", "aria-label": "Role" },
-          h("option", { value: "member" }, "Member"),
-          ...(ctx.me.user.role === "owner"
-            ? [h("option", { value: "admin" }, "Admin")] : [])) as HTMLSelectElement;
+        const role = customSelect({ id: "invite-role", ariaLabel: "Role", options: [
+          { value: "member", label: "Member" },
+          ...(ctx.me.user.role === "owner" ? [{ value: "admin", label: "Admin" }] : []),
+        ] });
         const submit = h("button", { class: "btn btn-primary", type: "submit" },
           "Send invite") as HTMLButtonElement;
         const form = h("form", { novalidate: true },

@@ -1,5 +1,5 @@
 import { api, ApiError, roleAtLeast, type Alert, type AuditEvent, type Backup, type Database, type Me, type StorageTarget, type TestConnectionResult } from "./api.ts";
-import { announce, busyButton, emptyState, errorState, field, h, healthBadge, icon, mark, openSheet, textInput, toast } from "./dom.ts";
+import { announce, busyButton, customSelect, emptyState, errorState, field, h, healthBadge, icon, mark, openSheet, textInput, toast } from "./dom.ts";
 import { absoluteTime, formatBytes, formatDuration, formatInterval, healthLabel, relativeTime, titleCaseRule, type HealthState } from "./format.ts";
 import { computeOverview } from "./overview.ts";
 import { navigate } from "./router.ts";
@@ -395,17 +395,19 @@ export function databasesScreen(ctx: Ctx): HTMLElement {
 
     const search = h("input", { class: "input toolbar-search", type: "search",
       placeholder: "Search for a database", "aria-label": "Search for a database" }) as HTMLInputElement;
-    const statusSel = h("select", { class: "input toolbar-select", "aria-label": "Status" },
-      h("option", { value: "all" }, "Status"),
-      h("option", { value: "healthy" }, "Verified"),
-      h("option", { value: "failing" }, "Failing"),
-      h("option", { value: "degraded" }, "Needs attention"),
-      h("option", { value: "paused" }, "Paused"),
-      h("option", { value: "pending" }, "Pending")) as HTMLSelectElement;
-    const sortSel = h("select", { class: "input toolbar-select", "aria-label": "Sort databases" },
-      h("option", { value: "name" }, "Sorted by name"),
-      h("option", { value: "verified" }, "Sorted by last verified"),
-      h("option", { value: "size" }, "Sorted by size")) as HTMLSelectElement;
+    const statusSel = customSelect({ class: "toolbar-select", ariaLabel: "Status", options: [
+      { value: "all", label: "Status" },
+      { value: "healthy", label: "Verified" },
+      { value: "failing", label: "Failing" },
+      { value: "degraded", label: "Needs attention" },
+      { value: "paused", label: "Paused" },
+      { value: "pending", label: "Pending" },
+    ] });
+    const sortSel = customSelect({ class: "toolbar-select", ariaLabel: "Sort databases", options: [
+      { value: "name", label: "Sorted by name" },
+      { value: "verified", label: "Sorted by last verified" },
+      { value: "size", label: "Sorted by size" },
+    ] });
     const gridBtn = h("button", { class: "icon-btn view-btn", type: "button",
       "aria-label": "Grid view", "aria-pressed": "true" }, icon("grid", 16)) as HTMLButtonElement;
     const listBtn = h("button", { class: "icon-btn view-btn", type: "button",
@@ -770,11 +772,11 @@ export function connectForm(ctx: Ctx, onDone?: () => void): HTMLElement {
   const connection = h("textarea", { id: "conn", class: "input input-mono", rows: 3, autocomplete: "off",
     spellcheck: "false", placeholder: "postgres://sintry_backup:••••@host:5432/database?sslmode=require",
     "aria-describedby": "conn-help" }) as HTMLTextAreaElement;
-  const interval = h("select", { id: "interval", class: "input" },
-    ...[[15, "Every 15 minutes"], [60, "Hourly"], [360, "Every 6 hours"], [720, "Every 12 hours"], [1440, "Daily"]]
-      .map(([value, label]) => h("option", { value: String(value), ...(value === 1440 ? { selected: true } : {}) }, String(label))),
-  ) as HTMLSelectElement;
-  const storage = h("select", { id: "storage", class: "input" }) as HTMLSelectElement;
+  const interval = customSelect({ id: "interval", ariaLabel: "Backup interval", value: "1440",
+    options: [[15, "Every 15 minutes"], [60, "Hourly"], [360, "Every 6 hours"], [720, "Every 12 hours"], [1440, "Daily"]]
+      .map(([value, label]) => ({ value: String(value), label: String(label) })) });
+  const storage = customSelect({ id: "storage", ariaLabel: "Storage", options: [],
+    placeholder: "Loading storage…" });
   const resultBox = h("div", { "aria-live": "polite" });
   const errorBox = h("div", {});
   const testBtn = h("button", { class: "btn btn-ghost", type: "button" }, "Check connection") as HTMLButtonElement;
@@ -855,12 +857,10 @@ export function connectForm(ctx: Ctx, onDone?: () => void): HTMLElement {
   void (async () => {
     try {
       targets = (await api.storageTargets()).storageTargets;
-      storage.replaceChildren(
-        ...(targets.length
-          ? targets.map((t) => h("option", { value: t.id },
-              `${t.name} (${t.kind === "managed" ? "Sintry-managed" : t.bucket ?? "your bucket"})`))
-          : [h("option", { value: "" }, "No storage target yet — add one under Storage")]),
-      );
+      storage.setOptions(targets.length
+        ? targets.map((t) => ({ value: t.id,
+            label: `${t.name} (${t.kind === "managed" ? "Sintry-managed" : t.bucket ?? "your bucket"})` }))
+        : [{ value: "", label: "No storage target yet — add one under Storage" }]);
     } catch { /* storage select stays empty; server explains on submit */ }
   })();
 
