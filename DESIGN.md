@@ -33,9 +33,10 @@ Deep Lime so the mark keeps its contrast.
 ## Type
 
 The wordmark is lowercase `sintry` in a bold grotesque sans, letters outlined as paths in every
-asset — never live text. For product UI and marketing, pair a clean grotesque sans for interface text
-with a mono for anything machine-shaped: connection strings, checksums, timestamps, sizes, job IDs.
-Numbers in Sintry are evidence; set them like it.
+asset — never live text. Product UI type is **Inter** (variable, self-hosted, cv11/ss01 alternates)
+for interface text with **JetBrains Mono** for anything machine-shaped: connection strings,
+checksums, timestamps, sizes, job IDs. Numbers in Sintry are evidence; set them like it —
+tabular figures in every table.
 
 ## Which version where
 
