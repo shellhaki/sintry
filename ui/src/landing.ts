@@ -275,10 +275,15 @@ function dotEye(): HTMLElement {
   return h("div", { class: "sb-dot-eye-wrap rv" }, svg);
 }
 
-export function landingScreen({ signedIn = false }: { signedIn?: boolean } = {}): HTMLElement {
-  const connectHref = signedIn ? "#/connect" : "#/login";
-  const primary = (label: string, className = "sb-btn sb-btn-primary") =>
-    h("a", { class: className, href: connectHref }, label);
+export function landingScreen({ signedIn = false, onConnect }: { signedIn?: boolean; onConnect?: () => void } = {}): HTMLElement {
+  const primary = (label: string, className = "sb-btn sb-btn-primary"): HTMLElement => {
+    if (signedIn && onConnect) {
+      const btn = h("button", { class: className, type: "button" }, label);
+      btn.addEventListener("click", onConnect);
+      return btn;
+    }
+    return h("a", { class: className, href: "#/login" }, label);
+  };
   const secondary = (label: string, target: string) => {
     const btn = h("button", { class: "sb-btn sb-btn-secondary", type: "button" }, label);
     btn.addEventListener("click", scrollToId(target));

@@ -168,22 +168,87 @@ export function toast(message: string, kind: "ok" | "error" = "ok"): void {
   window.setTimeout(() => { el.classList.remove("toast-in"); window.setTimeout(() => el.remove(), 250); }, 5200);
 }
 
-/** Native dialog with labelled title; returns close(). Focus returns to invoker. */
-export function openDialog(title: string, body: HTMLElement, invoker?: HTMLElement): () => void {
-  const dialog = h("dialog", { class: "dialog", "aria-label": title }) as HTMLDialogElement;
-  const closeButton = h("button", { class: "icon-btn dialog-close", type: "button", "aria-label": "Close dialog" }, icon("x", 16));
-  const close = () => { dialog.close(); dialog.remove(); invoker?.focus(); };
+export interface SheetOptions {
+  title: string;
+  subtitle?: string;
+  body: HTMLElement;
+  variant?: "drawer" | "modal";
+  invoker?: HTMLElement;
+  onClose?: () => void;
+}
+
+/**
+ * Sheet system (v12): forms never take you to another page. Longer forms
+ * slide in as a right drawer, short forms pop as a centered modal —
+ * backdrop blur/fade, spring easing, focus trap, Esc/backdrop close,
+ * focus returns to the invoker, reduced-motion safe.
+ */
+export function openSheet(options: SheetOptions): () => void {
+  const variant = options.variant ?? "modal";
+  const reduced = typeof matchMedia !== "undefined"
+    && matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const closeButton = h("button", { class: "icon-btn sheet-close", type: "button",
+    "aria-label": `Close ${options.title}` }, icon("x", 16));
+  const sheet = h("div", { class: `sheet sheet-${variant}`, role: "dialog",
+    "aria-modal": "true", "aria-label": options.title },
+    h("div", { class: "sheet-head" },
+      h("div", { class: "sheet-head-copy" },
+        h("h2", {}, options.title),
+        options.subtitle ? h("p", {}, options.subtitle) : null),
+      closeButton),
+    h("div", { class: "sheet-body" }, options.body));
+  const overlay = h("div", { class: "sheet-overlay" }, sheet);
+  const app = document.getElementById("app");
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    document.removeEventListener("keydown", onKey, true);
+    app?.removeAttribute("inert");
+    document.body.classList.remove("sheet-lock");
+    const finish = () => { overlay.remove(); options.invoker?.focus(); options.onClose?.(); };
+    if (reduced) { finish(); return; }
+    overlay.classList.add("sheet-closing");
+    window.setTimeout(finish, 240);
+  };
+  const focusables = () => Array.from(sheet.querySelectorAll<HTMLElement>(
+    "button:not([disabled]), [href], input:not([disabled]), select:not([disabled]),"
+    + " textarea:not([disabled]), [tabindex]:not([tabindex='-1'])"))
+    .filter((el) => el.offsetParent !== null || el === document.activeElement);
+  const onKey = (event: KeyboardEvent) => {
+    if (event.key === "Escape") { event.preventDefault(); close(); return; }
+    if (event.key !== "Tab") return;
+    const items = focusables();
+    if (items.length === 0) { event.preventDefault(); return; }
+    const first = items[0]!;
+    const last = items[items.length - 1]!;
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault(); last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault(); first.focus();
+    }
+  };
   closeButton.addEventListener("click", close);
-  dialog.append(
-    h("div", { class: "dialog-head" }, h("h2", {}, title), closeButton),
-    body,
-  );
-  dialog.addEventListener("click", (event) => { if (event.target === dialog) close(); });
-  document.body.append(dialog);
-  dialog.showModal();
-  const first = dialog.querySelector<HTMLElement>("input, select, textarea, button:not([aria-label='Close dialog'])");
-  first?.focus();
+  overlay.addEventListener("mousedown", (event) => {
+    if (event.target === overlay) close();
+  });
+  document.addEventListener("keydown", onKey, true);
+  document.body.append(overlay);
+  document.body.classList.add("sheet-lock");
+  app?.setAttribute("inert", "");
+  requestAnimationFrame(() => {
+    overlay.classList.add("sheet-open");
+    const first = sheet.querySelector<HTMLElement>(
+      "input:not([disabled]), select:not([disabled]), textarea:not([disabled]),"
+      + " button:not([disabled]):not(.sheet-close)");
+    (first ?? closeButton).focus();
+  });
   return close;
+}
+
+/** Short-form modal (kept name for existing callers). */
+export function openDialog(title: string, body: HTMLElement, invoker?: HTMLElement): () => void {
+  return openSheet({ title, body, variant: "modal", ...(invoker ? { invoker } : {}) });
 }
 
 export function field(

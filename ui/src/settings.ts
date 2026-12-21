@@ -1,6 +1,6 @@
 import { api, ApiError, type StorageTarget } from "./api.ts";
 import type { Ctx } from "./screens.ts";
-import { busyButton, emptyState, errorState, field, h, healthBadge, icon, mark, openDialog, spinner, textInput, toast } from "./dom.ts";
+import { busyButton, emptyState, errorState, field, h, healthBadge, icon, mark, openDialog, openSheet, spinner, textInput, toast } from "./dom.ts";
 import { absoluteTime, relativeTime, shortId, titleCaseRule } from "./format.ts";
 import { navigate } from "./router.ts";
 import { swr } from "./cache.ts";
@@ -37,7 +37,9 @@ function addByoDialog(ctx: Ctx, invoker: HTMLElement): void {
     errorBox,
     h("div", { class: "dialog-actions" }, submit),
   );
-  const close = openDialog("Add your own bucket", form, invoker);
+  const close = openSheet({ title: "Add your own bucket",
+    subtitle: "Encrypted copies land here — storage you control, independent of your provider.",
+    body: form, variant: "drawer", invoker });
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     errorBox.replaceChildren();
@@ -159,7 +161,8 @@ export function alertsScreen(ctx: Ctx): HTMLElement {
         alerts.length === 0
           ? emptyState("No alerts. Quiet is good.",
               "When something breaks, it lands here with the rule that fired and a link to the database. Add a webhook in Settings to get alerted where your team already looks.",
-              h("a", { class: "btn btn-ghost", href: "#/settings" }, "Add a webhook"))
+              (() => { const b = h("button", { class: "btn btn-ghost", type: "button" }, "Add a webhook");
+                b.addEventListener("click", () => openWebhookModal(ctx, b)); return b; })())
           : h("div", {},
               open.length ? h("section", { class: "section", style: "margin-top:0" },
                 h("div", { class: "section-head" }, h("h2", { class: "section-title" }, "Open"),
@@ -179,6 +182,47 @@ export function alertsScreen(ctx: Ctx): HTMLElement {
 
 /* ---------------- settings: org, webhooks, audit ---------------- */
 
+
+/** Add-webhook modal: short form, secret shown once inside the modal. */
+export function openWebhookModal(ctx: Ctx, invoker?: HTMLElement): void {
+  const webhookUrl = textInput({ id: "wh-url", class: "input input-mono",
+    placeholder: "https://hooks.example.com/sintry", autocomplete: "off" });
+  const webhookAdd = h("button", { class: "btn btn-primary", type: "submit" }, "Add webhook") as HTMLButtonElement;
+  const secretBox = h("div", { "aria-live": "polite" });
+  const form = h("form", { novalidate: true },
+    field("Endpoint URL", webhookUrl,
+      "HTTPS only. Alert events are signed; verify the signature with the secret shown once after adding."),
+    secretBox,
+    h("div", { class: "sheet-actions" }, webhookAdd));
+  openSheet({ title: "Add a webhook",
+    subtitle: "Get paged where your team already looks when a backup or proof fails.",
+    body: form, variant: "modal", ...(invoker ? { invoker } : {}) });
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!webhookUrl.value.trim().startsWith("https://")) {
+      toast("Webhook URLs must use https.", "error"); webhookUrl.focus(); return;
+    }
+    busyButton(webhookAdd, true, "Adding…");
+    try {
+      const created = await api.createWebhook(webhookUrl.value.trim());
+      webhookUrl.value = "";
+      const copyBtn = h("button", { class: "btn btn-ghost btn-small", type: "button" }, "Copy secret");
+      copyBtn.addEventListener("click", async () => {
+        await navigator.clipboard.writeText(created.secret).catch(() => undefined);
+        toast("Secret copied. Store it in your secrets manager.");
+      });
+      secretBox.replaceChildren(h("div", { class: "notice notice-ok" },
+        h("p", { class: "notice-title" }, "Webhook added. Copy the signing secret now — it is shown once."),
+        h("div", { class: "secret-box", style: "margin-top:10px" },
+          h("code", { class: "inline" }, created.secret), copyBtn)));
+      toast("Webhook added.");
+      webhookAdd.textContent = "Done";
+      window.setTimeout(ctx.rerender, 6000);
+    } catch (error) { toast(errText(error), "error"); }
+    finally { busyButton(webhookAdd, false); }
+  });
+}
+
 export function settingsScreen(ctx: Ctx): HTMLElement {
   const root = h("div", {}, spinner("Loading settings…"));
   const render = ({ webhooks, auditEvents }: {
@@ -186,53 +230,30 @@ export function settingsScreen(ctx: Ctx): HTMLElement {
     auditEvents: Awaited<ReturnType<typeof api.auditEvents>>["auditEvents"];
   }) => {
 
-      const orgName = textInput({ id: "org-name", value: ctx.me.org.name, maxlength: 120, required: true });
-      const orgSave = h("button", { class: "btn btn-ghost", type: "submit" }, "Save") as HTMLButtonElement;
-      const orgForm = h("form", { novalidate: true },
-        field("Workspace name", orgName),
-        h("div", { style: "display:flex;justify-content:flex-end" }, orgSave));
-      orgForm.addEventListener("submit", async (event) => {
-        event.preventDefault();
-        if (!orgName.value.trim()) { toast("Workspace name cannot be empty.", "error"); return; }
-        busyButton(orgSave, true, "Saving…");
-        try {
-          const org = await api.patchOrg(orgName.value.trim());
-          ctx.setMe({ ...ctx.me, org });
-          toast("Workspace renamed.");
-          ctx.rerender();
-        } catch (error) { toast(errText(error), "error"); busyButton(orgSave, false); }
-      });
+      const openOrgRename = (invoker: HTMLElement) => {
+        const orgName = textInput({ id: "org-name", value: ctx.me.org.name, maxlength: 120, required: true });
+        const orgSave = h("button", { class: "btn btn-primary", type: "submit" }, "Save name") as HTMLButtonElement;
+        const form = h("form", { novalidate: true },
+          field("Workspace name", orgName, "Shown in the workspace switcher."),
+          h("div", { class: "sheet-actions" }, orgSave));
+        const close = openSheet({ title: "Rename workspace", body: form, variant: "modal", invoker });
+        form.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          if (!orgName.value.trim()) { toast("Workspace name cannot be empty.", "error"); orgName.focus(); return; }
+          busyButton(orgSave, true, "Saving…");
+          try {
+            const org = await api.patchOrg(orgName.value.trim());
+            ctx.setMe({ ...ctx.me, org });
+            close();
+            toast("Workspace renamed.");
+            ctx.rerender();
+          } catch (error) { toast(errText(error), "error"); busyButton(orgSave, false); }
+        });
+      };
 
-      const webhookUrl = textInput({ id: "wh-url", class: "input input-mono", placeholder: "https://hooks.example.com/sintry", autocomplete: "off" });
-      const webhookAdd = h("button", { class: "btn btn-primary", type: "submit" }, "Add webhook") as HTMLButtonElement;
-      const secretBox = h("div", { "aria-live": "polite" });
-      const webhookForm = h("form", { novalidate: true },
-        field("Endpoint URL", webhookUrl, "HTTPS only. Alert events are signed; verify the signature with the secret shown once below."),
-        secretBox,
-        h("div", { style: "display:flex;justify-content:flex-end" }, webhookAdd));
-      webhookForm.addEventListener("submit", async (event) => {
-        event.preventDefault();
-        if (!webhookUrl.value.trim().startsWith("https://")) {
-          toast("Webhook URLs must use https.", "error"); webhookUrl.focus(); return;
-        }
-        busyButton(webhookAdd, true, "Adding…");
-        try {
-          const created = await api.createWebhook(webhookUrl.value.trim());
-          webhookUrl.value = "";
-          const copyBtn = h("button", { class: "btn btn-ghost btn-small", type: "button" }, "Copy secret");
-          copyBtn.addEventListener("click", async () => {
-            await navigator.clipboard.writeText(created.secret).catch(() => undefined);
-            toast("Secret copied. Store it in your secrets manager.");
-          });
-          secretBox.replaceChildren(h("div", { class: "notice notice-ok" },
-            h("p", { class: "notice-title" }, "Webhook added. Copy the signing secret now — it is shown once."),
-            h("div", { class: "secret-box", style: "margin-top:10px" },
-              h("code", { class: "inline" }, created.secret), copyBtn)));
-          toast("Webhook added.");
-          window.setTimeout(ctx.rerender, 4000);
-        } catch (error) { toast(errText(error), "error"); }
-        finally { busyButton(webhookAdd, false); }
-      });
+      const addWebhookBtn = h("button", { class: "btn btn-primary", type: "button" },
+        icon("plus", 15), "Add webhook");
+      addWebhookBtn.addEventListener("click", () => openWebhookModal(ctx, addWebhookBtn));
 
       const webhookRows = webhooks.map((webhook) => {
         const del = h("button", { class: "btn btn-danger btn-small", type: "button",
@@ -283,9 +304,10 @@ export function settingsScreen(ctx: Ctx): HTMLElement {
             prefRow("Primary email", "Used for account notifications", emailInput),
             prefRow("Username", "Display name used across dashboard", usernameInput),
             prefRow("Role", null, roleInput),
-            h("form", { class: "pref-form", novalidate: true },
-              prefRow("Workspace name", "Shown in the workspace switcher", orgName),
-              h("div", { class: "pref-foot" }, orgSave)),
+            prefRow("Workspace name", "Shown in the workspace switcher",
+              (() => { const b = h("button", { class: "btn btn-ghost btn-small", type: "button" },
+                  ctx.me.org.name, " · Rename");
+                b.addEventListener("click", () => openOrgRename(b)); return b; })()),
           ),
           h("h2", { class: "prefs-h2", id: "members" }, "Members and invitations"),
           h("div", { class: "toolbar" },
@@ -317,8 +339,8 @@ export function settingsScreen(ctx: Ctx): HTMLElement {
           h("h2", { class: "prefs-h2", id: "connections" }, "Connections"),
           h("p", { class: "page-sub" }, "Connect Sintry alerts with other services."),
           h("div", { class: "panel", style: "margin-top:16px" },
-            h("h3", { class: "section-title", style: "margin-bottom:18px" }, "Alert webhooks"),
-            webhookForm,
+            h("div", { style: "display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap" },
+              h("h3", { class: "section-title" }, "Alert webhooks"), addWebhookBtn),
             webhooks.length
               ? h("div", { class: "ledger", style: "margin-top:20px" }, ...webhookRows)
               : h("p", { class: "muted", style: "margin-top:16px" }, "No webhooks yet. Alerts still arrive by email.")),
@@ -339,12 +361,6 @@ export function settingsScreen(ctx: Ctx): HTMLElement {
             h("dt", {}, "Plan"), h("dd", {}, ctx.me.org.plan)),
         ),
       );
-      // org form submit wiring (form element is the pref-form above)
-      const prefForm = root.querySelector(".pref-form") as HTMLFormElement | null;
-      prefForm?.addEventListener("submit", (event) => {
-        event.preventDefault();
-        orgForm.dispatchEvent(new Event("submit", { cancelable: true }));
-      });
   };
   void swr("settings", async () => {
       const [{ webhooks }, { auditEvents }] = await Promise.all([api.webhooks(), api.auditEvents(100)]);

@@ -100,3 +100,9 @@ security strip. Generated hero/vault imagery removed; mark recolored
 is the first view (`#/`), Databases moves to `#/databases`, secondary
 sidebar groups (Watch / Respond / Workspace / Your databases) collapse
 with persisted state. (Supersedes v10 landing / v11 nav order.)
+Forms never change page (v12): a sheet system — right slide-in drawer for
+long forms (connect database, add bucket, edit policy), centered modal
+for short forms (webhook, rename, restore, delete) — backdrop blur/fade,
+`cubic-bezier(.22,1,.36,1)` spring, focus trap, Esc/backdrop close,
+focus return, reduced-motion safe. `#/connect` remains a fallback route
+rendering the same form.

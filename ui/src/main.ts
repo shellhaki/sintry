@@ -2,7 +2,7 @@ import { api, type Me } from "./api.ts";
 import { emptyState, h, icon, mark, spinner, toast } from "./dom.ts";
 import { filterPalette } from "./palette.ts";
 import { databaseScreen } from "./detail.ts";
-import { connectScreen, databasesScreen, loginScreen, overviewScreen, type Ctx } from "./screens.ts";
+import { connectButton, connectScreen, databasesScreen, loginScreen, openConnectDrawer, overviewScreen, type Ctx } from "./screens.ts";
 import { alertsScreen, settingsScreen, storageScreen } from "./settings.ts";
 import { landingScreen } from "./landing.ts";
 import { navigate, parseRoute, resolveRoute, type Route } from "./router.ts";
@@ -46,7 +46,7 @@ function openPalette(): void {
             type: "button", role: "option" },
             h("span", { class: "palette-label" }, item.label),
             h("span", { class: "palette-hint" }, item.hint));
-          row.addEventListener("click", () => { close(); navigate(item.path); });
+          row.addEventListener("click", () => { close(); if (item.path === "#/connect") openConnectDrawer(ctx); else navigate(item.path); });
           return row;
         })));
   };
@@ -54,7 +54,7 @@ function openPalette(): void {
   input.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
       const first = filterPalette(input.value)[0];
-      if (first) { close(); navigate(first.path); }
+      if (first) { close(); if (first.path === "#/connect") openConnectDrawer(ctx); else navigate(first.path); }
     }
   });
   dialog.append(h("div", { class: "palette-head" }, icon("search", 16), input,
@@ -77,7 +77,7 @@ window.addEventListener("keydown", (event) => {
     || target.tagName === "SELECT" || target.isContentEditable);
   if (me && !typing && !event.metaKey && !event.ctrlKey && !event.altKey
       && event.key.toLowerCase() === "c") {
-    navigate("#/connect");
+    openConnectDrawer(ctx);
   }
 });
 
@@ -160,9 +160,10 @@ function shell(route: Route, content: HTMLElement): HTMLElement {
       class: "rail-item", href: item.path, "aria-label": item.label,
       ...(item.routes.includes(route.name) ? { "aria-current": "page" } : {}),
     }, icon(item.icon, 20), h("span", { class: "rail-tip" }, item.label))),
-    h("a", { class: "rail-item", href: "#/connect", "aria-label": "Connect database",
-      ...(route.name === "connect" ? { "aria-current": "page" } : {}) },
-      icon("plus", 20), h("span", { class: "rail-tip" }, "Connect database")),
+    (() => { const b = h("button", { class: "rail-item", type: "button",
+        "aria-label": "Connect database" },
+        icon("plus", 20), h("span", { class: "rail-tip" }, "Connect database"));
+      b.addEventListener("click", () => openConnectDrawer(ctx, b)); return b; })(),
     h("div", { class: "rail-foot" },
       h("a", { class: "rail-item", href: "#/welcome", "aria-label": "Landing page" },
         icon("globe", 20), h("span", { class: "rail-tip" }, "Landing page")),
@@ -282,9 +283,7 @@ function secondarySidebar(route: Route): HTMLElement {
   }).catch(() => { list.replaceChildren(h("p", { class: "side-empty" }, "Could not load.")); });
 
   return h("aside", { class: "sidebar", "aria-label": "Workspace navigation" },
-    h("a", { class: "btn btn-primary side-connect", href: "#/connect",
-      ...(route.name === "connect" ? { "aria-current": "page" } : {}) },
-      icon("plus", 15), "Connect database"),
+    connectButton(ctx, "btn btn-primary side-connect"),
     group("watch", "Watch", [
       item("#/", "Overview", "home", route.name === "overview"),
       item("#/databases", "Databases", "database",
@@ -321,7 +320,7 @@ function render(): void {
   const decision = resolveRoute(route, me !== null);
   if (decision.kind === "redirect") { navigate(decision.to); return; }
   if (decision.route.name === "landing") {
-    root!.replaceChildren(landingScreen({ signedIn: me !== null }));
+    root!.replaceChildren(landingScreen({ signedIn: me !== null, onConnect: () => openConnectDrawer(ctx) }));
     return;
   }
   if (decision.route.name === "login") {

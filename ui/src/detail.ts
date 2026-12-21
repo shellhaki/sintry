@@ -1,6 +1,6 @@
 import { api, ApiError, type Backup, type Database, type Policy, type Verification } from "./api.ts";
 import type { Ctx } from "./screens.ts";
-import { busyButton, emptyState, errorState, field, h, healthBadge, mark, openDialog, spinner, textInput, toast } from "./dom.ts";
+import { busyButton, emptyState, errorState, field, h, healthBadge, mark, openDialog, openSheet, spinner, textInput, toast } from "./dom.ts";
 import { absoluteTime, formatBytes, formatDuration, formatInterval, relativeTime, shortId, titleCaseRule } from "./format.ts";
 import { navigate } from "./router.ts";
 import { apiCache, swr } from "./cache.ts";
@@ -192,18 +192,7 @@ function policyTab(db: Database, policy: Policy, rerender: () => void): HTMLElem
   const save = h("button", { class: "btn btn-primary", type: "submit" }, "Save policy") as HTMLButtonElement;
 
   const form = h("form", { novalidate: true },
-    h("div", { class: "big-mark" },
-      mark(84, db.health),
-      h("div", { class: "retention-rings", "aria-label": "Retention layers" },
-        h("span", { class: "pill" }, `every backup · ${policy.retention.keepAllHours}h`),
-        h("span", { class: "pill" }, `daily · ${policy.retention.dailyDays}d`),
-        h("span", { class: "pill" }, `weekly · ${policy.retention.weeklyWeeks}w`),
-        h("span", { class: "pill" }, `monthly · ${policy.retention.monthlyMonths}m`),
-      ),
-      h("p", { class: "muted", style: "max-width:520px" },
-        "The rings are the retention layers. The newest verified backup is never pruned, whatever the numbers say."),
-    ),
-    h("div", { class: "form-grid", style: "margin-top:26px" },
+    h("div", { class: "form-grid" },
       field("Backup interval", interval),
       field("Interval floor (minutes)", floor, "Sintry never backs up more often than this, and never more often than 3× the last dump duration."),
       field("Keep every backup (hours)", keepAll),
@@ -213,7 +202,7 @@ function policyTab(db: Database, policy: Policy, rerender: () => void): HTMLElem
     ),
     field("Verification", mode, "Sampled verification means some backups are not restore-tested; health will say so honestly."),
     errorBox,
-    h("div", { style: "display:flex;justify-content:flex-end" }, save),
+    h("div", { class: "sheet-actions" }, save),
   );
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -235,13 +224,37 @@ function policyTab(db: Database, policy: Policy, rerender: () => void): HTMLElem
         verificationMode: mode.value as "every" | "sampled",
       });
       toast("Policy saved.");
+      closeSheet();
       rerender();
     } catch (error) {
       errorBox.replaceChildren(h("div", { class: "notice notice-bad", role: "alert" }, h("p", {}, errText(error))));
       busyButton(save, false);
     }
   });
-  return h("div", { class: "panel" }, form);
+  let closeSheet: () => void = () => undefined;
+  const editBtn = h("button", { class: "btn btn-primary", type: "button" }, "Edit policy");
+  editBtn.addEventListener("click", () => {
+    closeSheet = openSheet({ title: `Policy — ${db.name}`,
+      subtitle: "Interval, retention rings and verification. The newest verified backup is never pruned.",
+      body: form, variant: "drawer", invoker: editBtn });
+  });
+  const row = (label: string, value: string) => h("div", { class: "ov-row" },
+    h("span", { class: "grow muted" }, label), h("span", { class: "mono" }, value));
+  return h("div", { class: "panel" },
+    h("div", { class: "big-mark" },
+      mark(84, db.health),
+      h("div", { class: "retention-rings", "aria-label": "Retention layers" },
+        h("span", { class: "pill" }, `every backup · ${policy.retention.keepAllHours}h`),
+        h("span", { class: "pill" }, `daily · ${policy.retention.dailyDays}d`),
+        h("span", { class: "pill" }, `weekly · ${policy.retention.weeklyWeeks}w`),
+        h("span", { class: "pill" }, `monthly · ${policy.retention.monthlyMonths}m`)),
+      h("p", { class: "muted", style: "max-width:520px" },
+        "The rings are the retention layers. Editing opens a drawer — you stay on this database.")),
+    h("div", { style: "margin-top:22px" },
+      row("Backup interval", formatInterval(db.intervalMinutes)),
+      row("Interval floor", `${policy.intervalFloorMinutes} min`),
+      row("Verification", policy.verificationMode === "every" ? "every backup" : "sampled")),
+    h("div", { class: "sheet-actions" }, editBtn));
 }
 
 function settingsTab(db: Database, ctx: Ctx): HTMLElement {
@@ -251,15 +264,22 @@ function settingsTab(db: Database, ctx: Ctx): HTMLElement {
     db.status === "paused" ? "Resume watching" : "Pause watching") as HTMLButtonElement;
   const deleteBtn = h("button", { class: "btn btn-danger", type: "button" }, "Stop watching and delete") as HTMLButtonElement;
 
-  const renameForm = h("form", { novalidate: true },
-    field("Database name", name),
-    h("div", { style: "display:flex;justify-content:flex-end" }, saveName));
-  renameForm.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    if (!name.value.trim()) { toast("Name cannot be empty.", "error"); return; }
-    busyButton(saveName, true, "Saving…");
-    try { await api.patchDatabase(db.id, { name: name.value.trim() }); toast("Renamed."); ctx.rerender(); }
-    catch (error) { toast(errText(error), "error"); busyButton(saveName, false); }
+  const renameBtn = h("button", { class: "btn btn-ghost btn-small", type: "button" }, "Rename");
+  renameBtn.addEventListener("click", () => {
+    const form = h("form", { novalidate: true },
+      field("Database name", name),
+      h("div", { class: "sheet-actions" }, saveName));
+    const close = openSheet({ title: "Rename database", body: form, variant: "modal", invoker: renameBtn });
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (!name.value.trim()) { toast("Name cannot be empty.", "error"); name.focus(); return; }
+      busyButton(saveName, true, "Saving…");
+      try {
+        await api.patchDatabase(db.id, { name: name.value.trim() });
+        apiCache.invalidate("databases");
+        close(); toast("Renamed."); ctx.rerender();
+      } catch (error) { toast(errText(error), "error"); busyButton(saveName, false); }
+    });
   });
 
   pauseBtn.addEventListener("click", async () => {
@@ -299,7 +319,9 @@ function settingsTab(db: Database, ctx: Ctx): HTMLElement {
 
   return h("div", { class: "grid-2" },
     h("div", { class: "panel" },
-      h("h3", { class: "section-title", style: "margin-bottom:18px" }, "Identity"), renameForm,
+      h("h3", { class: "section-title", style: "margin-bottom:18px" }, "Identity"),
+      h("div", { style: "display:flex;align-items:center;justify-content:space-between;gap:14px" },
+        h("span", { style: "font-weight:550" }, db.name), renameBtn),
       h("dl", { class: "kv", style: "margin-top:22px" },
         h("dt", {}, "Provider"), h("dd", {}, db.provider),
         h("dt", {}, "Postgres"), h("dd", { class: "mono" }, db.postgresVersion ?? "detected on first backup"),

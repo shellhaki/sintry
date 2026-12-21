@@ -1,5 +1,5 @@
 import { api, ApiError, type Alert, type AuditEvent, type Backup, type Database, type Me, type StorageTarget, type TestConnectionResult } from "./api.ts";
-import { announce, busyButton, emptyState, errorState, field, h, healthBadge, icon, mark, textInput, toast } from "./dom.ts";
+import { announce, busyButton, emptyState, errorState, field, h, healthBadge, icon, mark, openSheet, textInput, toast } from "./dom.ts";
 import { absoluteTime, formatBytes, formatDuration, formatInterval, healthLabel, relativeTime, titleCaseRule, type HealthState } from "./format.ts";
 import { computeOverview } from "./overview.ts";
 import { navigate } from "./router.ts";
@@ -369,7 +369,7 @@ export function databasesScreen(ctx: Ctx): HTMLElement {
             ? "Paste a connection string from Neon, Supabase, or any Postgres host. Sintry encrypts it, takes a backup now, and verifies the restore before calling anything healthy."
             : "Try a different search or status filter.",
           databases.length === 0
-            ? h("a", { class: "btn btn-primary", href: "#/connect" }, "Connect database") : undefined));
+            ? connectButton(ctx) : undefined));
         return;
       }
       if (view === "grid") {
@@ -423,7 +423,7 @@ export function databasesScreen(ctx: Ctx): HTMLElement {
         statusSel, sortSel,
         h("div", { class: "toolbar-right" },
           gridBtn, listBtn,
-          h("a", { class: "btn btn-primary", href: "#/connect" }, icon("plus", 15), "Connect database"))),
+          connectButton(ctx))),
       body,
       h("section", { class: "usage", "aria-label": "Plan usage" },
         h("div", { class: "usage-head" },
@@ -502,7 +502,7 @@ export function overviewScreen(ctx: Ctx): HTMLElement {
         h("h1", { class: "page-title page-title-lg" }, "Overview"),
         h("p", { class: "page-sub" },
           "Proof first: what is verified, what is failing, and when the last restore actually passed.")),
-      h("a", { class: "btn btn-primary", href: "#/connect" }, icon("plus", 15), "Connect database")),
+      connectButton(ctx)),
     h("div", { class: "skeleton", "aria-busy": "true", "aria-label": "Loading overview" },
       h("div", { class: "skeleton-row" }), h("div", { class: "skeleton-row" })),
   );
@@ -531,7 +531,7 @@ export function overviewScreen(ctx: Ctx): HTMLElement {
             h("p", { class: "page-sub" }, "Nothing is being watched yet."))),
         emptyState("Connect your first database",
           "Paste a connection string from Neon, Supabase, or any Postgres host. Sintry takes a backup immediately and restore-tests it before anything counts as verified.",
-          h("a", { class: "btn btn-primary", href: "#/connect" }, "Connect database")));
+          connectButton(ctx)));
       return;
     }
     const maxSize = Math.max(1, ...databases.map((d) => d.sizeBytes ?? 0));
@@ -589,7 +589,7 @@ export function overviewScreen(ctx: Ctx): HTMLElement {
         h("div", {},
           h("h1", { class: "page-title page-title-lg" }, "Overview"),
           verdict(databases)),
-        h("a", { class: "btn btn-primary", href: "#/connect" }, icon("plus", 15), "Connect database")),
+        connectButton(ctx)),
       h("div", { class: "ov-stats" },
         stat("Verified", `${m.verified} / ${m.total}`,
           m.verified === m.total ? "Every database restore-tested" : "Restore-tested and fresh",
@@ -676,7 +676,8 @@ const PROVIDER_HINTS: Record<string, { title: string; body: string; sql: string 
   },
 };
 
-export function connectScreen(ctx: Ctx): HTMLElement {
+/** Connect form shared by the drawer (primary) and #/connect (fallback). */
+export function connectForm(ctx: Ctx, onDone?: () => void): HTMLElement {
   let provider: "neon" | "supabase" | "generic" = "neon";
   let tested: TestConnectionResult | null = null;
   let targets: StorageTarget[] = [];
@@ -695,6 +696,8 @@ export function connectScreen(ctx: Ctx): HTMLElement {
   const errorBox = h("div", {});
   const testBtn = h("button", { class: "btn btn-ghost", type: "button" }, "Check connection string") as HTMLButtonElement;
   const submitBtn = h("button", { class: "btn btn-primary", type: "submit" }, "Start watching") as HTMLButtonElement;
+  const cancelBtn = h("button", { class: "btn btn-ghost", type: "button" }, "Cancel");
+  cancelBtn.addEventListener("click", () => { if (onDone) onDone(); else navigate("#/databases"); });
 
   const renderHint = () => {
     const hint = PROVIDER_HINTS[provider] ?? PROVIDER_HINTS.generic!;
@@ -764,8 +767,7 @@ export function connectScreen(ctx: Ctx): HTMLElement {
     ),
     field("Storage", storage, "Where encrypted copies land. Managed storage or your own bucket."),
     errorBox,
-    h("div", { style: "display:flex;gap:10px;justify-content:flex-end;margin-top:8px" },
-      h("a", { class: "btn btn-ghost", href: "#/databases" }, "Cancel"), submitBtn),
+    h("div", { class: "sheet-actions" }, cancelBtn, submitBtn),
   );
 
   form.addEventListener("submit", async (event) => {
@@ -783,6 +785,8 @@ export function connectScreen(ctx: Ctx): HTMLElement {
       });
       connection.value = "";
       toast(`${created.name} is being watched. First backup queued — it counts once verification passes.`);
+      apiCache.invalidate("databases");
+      onDone?.();
       navigate(`#/databases/${created.id}`);
     } catch (error) {
       showError(errText(error));
@@ -804,14 +808,39 @@ export function connectScreen(ctx: Ctx): HTMLElement {
 
   renderHint();
   return h("div", {},
-    h("div", { class: "page-head" },
-      h("div", {},
-        h("h1", { class: "page-title" }, "Connect a database"),
-        h("p", { class: "page-sub" }, "Under five minutes: paste a connection string, pick where copies land, and Sintry proves the first restore before calling it healthy."))),
     h("div", { class: "steps", "aria-label": "Progress" },
       h("span", { class: "step step-on" }, h("span", { class: "dot" }, "1"), "Connection"),
       h("span", { class: "step" }, h("span", { class: "dot" }, "2"), "First backup"),
       h("span", { class: "step" }, h("span", { class: "dot" }, "3"), "Verified")),
-    h("div", { class: "panel" }, form),
+    form);
+}
+
+/** Primary connect path: right slide-in drawer, no page change. */
+export function openConnectDrawer(ctx: Ctx, invoker?: HTMLElement): void {
+  let close: () => void = () => undefined;
+  const body = connectForm(ctx, () => close());
+  close = openSheet({
+    title: "Connect a database",
+    subtitle: "Under five minutes: paste a connection string, pick where copies land, and Sintry proves the first restore before calling it healthy.",
+    body, variant: "drawer", ...(invoker ? { invoker } : {}),
+  });
+}
+
+export function connectButton(ctx: Ctx, className = "btn btn-primary",
+  label = "Connect database"): HTMLButtonElement {
+  const btn = h("button", { class: className, type: "button" },
+    icon("plus", 15), label) as HTMLButtonElement;
+  btn.addEventListener("click", () => openConnectDrawer(ctx, btn));
+  return btn;
+}
+
+/** #/connect fallback: same form, full page (deep links keep working). */
+export function connectScreen(ctx: Ctx): HTMLElement {
+  return h("div", {},
+    h("div", { class: "page-head" },
+      h("div", {},
+        h("h1", { class: "page-title" }, "Connect a database"),
+        h("p", { class: "page-sub" }, "Under five minutes: paste a connection string, pick where copies land, and Sintry proves the first restore before calling it healthy."))),
+    h("div", { class: "panel" }, connectForm(ctx)),
   );
 }
