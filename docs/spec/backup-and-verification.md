@@ -14,7 +14,7 @@ a coherent database at a single moment.
    `pg_dump --format=custom`.
 3. The stream is compressed (gzip first, zstd later) and encrypted with a fresh data key
    per backup.
-4. The stream uploads in chunks to S3-compatible storage (Cloudflare R2, S3, Backblaze B2).
+4. The stream uploads in chunks to S3-compatible storage (S3, Backblaze B2, or similar).
 5. The worker writes a manifest: size, SHA-256, Postgres version, schema fingerprint,
    duration (see [data-model.md](data-model.md#backup-manifest)).
 6. A verification job is queued for the new backup.

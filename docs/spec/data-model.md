@@ -20,7 +20,7 @@ elaborated to make them buildable.
 | `databases` | Org, provider, encrypted connection string, Postgres version, interval in minutes, status |
 | `storage_targets` | Org, kind (managed or bring-your-own), bucket, endpoint, encrypted credentials |
 | `policies` | Database, retention rules, verification mode |
-| `backups` | Database, start and end time, size in bytes, SHA-256, R2 object key, status, error |
+| `backups` | Database, start and end time, size in bytes, SHA-256, storage object key, status, error |
 | `verifications` | Backup, status, duration, check results (JSONB) |
 | `jobs` | Kind (backup, verify, prune), payload, run-at, attempts, locked-by, status |
 | `alerts` | Database, rule, opened and resolved time, channels notified |

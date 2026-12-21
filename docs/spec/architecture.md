@@ -19,7 +19,7 @@ Control-plane Postgres (Neon)  -- job queue (SKIP LOCKED) --+
         |                                          Backup workers (Docker, Bun)
         |                                          Verify workers (Docker, Bun)
         |                                                    |
-        +------------------  Object storage (R2 / customer S3 bucket)
+        +------------------  Object storage (managed or customer S3 bucket)
 ```
 
 ## Stack
@@ -34,7 +34,7 @@ for the API and storage.
 | Validation and contracts | Zod schemas shared by the API, job payloads, workers, and the backup manifest |
 | Control-plane database | Neon Postgres, reached from Workers through the `@neondatabase/serverless` driver |
 | Job queue and scheduling | Postgres queue with `SKIP LOCKED`, plus a Cron Trigger as the scheduler tick |
-| Backup storage | Cloudflare R2 (or the customer's S3-compatible bucket) |
+| Backup storage | S3-compatible object storage (Sintry-managed or the customer's own bucket) |
 | Backup and verify workers | Bun services in Docker with `pg_dump` and `pg_restore` per supported major version |
 | Encryption | AES-256-GCM through Web Crypto, master key as a Workers secret, `age` for customer-held keys later |
 | Dashboard | A single-page app served from Workers static assets |

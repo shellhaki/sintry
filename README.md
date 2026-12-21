@@ -51,7 +51,7 @@ The name is the product: a sentry. It watches the thing nobody watches.
 ```mermaid
 flowchart LR
     DB[(Your Postgres<br/>Neon · Supabase · any host)] -->|read-only role| BW[Backup worker<br/>streamed pg_dump]
-    BW -->|compress + encrypt| ST[(Storage you control<br/>R2 · S3 · Backblaze B2)]
+    BW -->|compress + encrypt| ST[(Storage you control<br/>S3 · Backblaze B2 · your bucket)]
     ST --> VW[Verify worker<br/>scratch restore]
     VW -->|pass / fail| CP[Control plane<br/>health, alerts, audit log]
     CP -->|email · webhook| YOU[You]
@@ -84,7 +84,7 @@ TypeScript end to end.
 | Validation | Zod schemas shared by the API, job payloads, workers and the backup manifest |
 | Control-plane database | Neon Postgres, reached from Workers through the serverless driver |
 | Job queue and scheduling | Postgres queue with `SELECT ... FOR UPDATE SKIP LOCKED`, plus a Cron Trigger as the scheduler tick |
-| Backup storage | Cloudflare R2, or the customer's own S3-compatible bucket |
+| Backup storage | S3-compatible object storage, Sintry-managed or the customer's own bucket |
 | Backup and verify workers | Bun services in Docker, with `pg_dump` and `pg_restore` per supported major version |
 | Encryption | AES-256-GCM through Web Crypto, master key as a Workers secret |
 | Dashboard | A single-page app served from Workers static assets |
@@ -124,8 +124,9 @@ Before building, the validation steps in [`docs/spec/build-plan.md`](docs/spec/b
 first: talk to five developers running production Postgres on Neon or Supabase, and hand-run the
 pipeline once against a real Neon database, timing dump and restore.
 
-Copy [`.env.example`](.env.example) to `.env` when the first services land; it already names every
-secret the spec calls for.
+Secrets are managed in [Envi](https://envisecrets.com), not in a committed `.env` file. The backend's
+required and optional secret names are declared there as requests; fill them in Envi's
+Dashboard → Secrets for the Sintry project's `default` environment.
 
 ## Status
 

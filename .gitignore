@@ -8,7 +8,6 @@ build/
 # Environment and secrets — never commit real values
 .env
 .env.*
-!.env.example
 .dev.vars
 
 # Generated brand rasters (source SVGs live in brand/logo/)
