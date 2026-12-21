@@ -56,8 +56,8 @@ bun run typecheck
 Topology (decided 2026-12-21): frontend + docs on Cloudflare, API on
 Cloudflare Workers, backup/verify worker in Docker on the boxd machine,
 managed bucket on Cloudflare R2. Hostnames for now (real domain later):
-frontend `sintry.nikka.boxd.sh`, docs `docs.sintry.nikka.boxd.sh`,
-api `api.sintry.nikka.boxd.sh`. Caveat: boxd.sh is not a Cloudflare zone
+frontend `sintry.nikka.boxd.sh`, docs `docs.nikka.boxd.sh`,
+api `api.nikka.boxd.sh`. Caveat: boxd.sh is not a Cloudflare zone
 we control, so those hostnames cannot be Worker custom domains yet —
 interim same-origin deploy (workers.dev / boxd proxy) works with the same
 code; attach custom domains when a real domain lands in Cloudflare.
@@ -101,7 +101,7 @@ bunx wrangler deploy
 
 `wrangler.toml` vars already carry `APP_URL`, `CORS_ALLOWED_ORIGINS`
 (docs origin; APP_URL origin is automatic) and `SESSION_COOKIE_DOMAIN=
-.sintry.nikka.boxd.sh` for the split. Interim same-origin deploy: clear
+.nikka.boxd.sh` for the split. Interim same-origin deploy: clear
 `SESSION_COOKIE_DOMAIN` and set `APP_URL` to the origin in use, or login
 cookies will be rejected for domain mismatch. Cron trigger `*/5` ships
 with the Worker (scheduler tick).
@@ -109,12 +109,12 @@ with the Worker (scheduler tick).
 ### 4. Frontend + docs (Cloudflare)
 
 ```bash
-SINTRY_API_BASE_URL=https://api.sintry.nikka.boxd.sh bun run build:ui
+SINTRY_API_BASE_URL=https://api.nikka.boxd.sh bun run build:ui
 # deploy public/ as a static-assets Worker or Pages project, e.g.:
 bunx wrangler pages deploy public --project-name sintry
 ```
 
-Attach `sintry.nikka.boxd.sh` + `docs.sintry.nikka.boxd.sh` when DNS
+Attach `sintry.nikka.boxd.sh` + `docs.nikka.boxd.sh` when DNS
 control exists (real domain in Cloudflare, or boxd subdomain proxies
 `boxd machine proxy new docs --port <port>` for preview). The SPA serves
 landing, dashboard and docs from one bundle; `docs.*` opens at `#/docs`.
@@ -135,8 +135,8 @@ Publish the machine's egress IPs for customer allowlisting. Never set
 ### 6. Smoke tests
 
 ```bash
-curl -s https://api.sintry.nikka.boxd.sh/health
-curl -si -X OPTIONS https://api.sintry.nikka.boxd.sh/v1/me \
+curl -s https://api.nikka.boxd.sh/health
+curl -si -X OPTIONS https://api.nikka.boxd.sh/v1/me \
   -H 'Origin: https://sintry.nikka.boxd.sh' \
   -H 'Access-Control-Request-Method: GET' | grep -i access-control
 ```

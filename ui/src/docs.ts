@@ -178,7 +178,7 @@ export const DOC_PAGES: DocPage[] = [
     slug: "api", group: "Developers", title: "API reference",
     lede: "The dashboard is a client of the same API. Session-cookie auth, org-scoped, plain-words errors.",
     blocks: [
-      { kind: "p", text: "Base URL: https://api.sintry.nikka.boxd.sh (production split) — same-origin /v1 in preview. Errors are { error: { code, message } }. Lists that grow use cursor pagination." },
+      { kind: "p", text: "Base URL: https://api.nikka.boxd.sh (production split) — same-origin /v1 in preview. Errors are { error: { code, message } }. Lists that grow use cursor pagination." },
       { kind: "code", title: "Endpoints", text: `POST   /v1/auth/request-code        { email }
 POST   /v1/auth/verify              { email, code }
 POST   /v1/auth/logout
@@ -243,7 +243,7 @@ pg_restore --dbname=postgres://... backup.dump` },
 export function docsHref(): string {
   // Production frontend host gets the docs subdomain; preview/dev stays in-app.
   if (typeof window !== "undefined" && window.location.hostname === "sintry.nikka.boxd.sh") {
-    return "https://docs.sintry.nikka.boxd.sh/";
+    return "https://docs.nikka.boxd.sh/";
   }
   return "#/docs";
 }
