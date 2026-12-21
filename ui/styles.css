@@ -1954,3 +1954,14 @@ html[data-theme="dark"] .landing.sb,.landing.sb{--sb-bg:#171717;--sb-card:#1c1c1
 .sb-footer-grid{grid-template-columns:1.7fr repeat(5,1fr)}
 @media (max-width:1180px){.sb-footer-grid{grid-template-columns:1.6fr repeat(3,1fr)}}
 @media (max-width:620px){.sb-footer-grid{grid-template-columns:1fr 1fr}}
+/* v15 connect drawer: sparse text, disclosure for SQL help */
+.connect-hint{margin:2px 0 20px}
+.connect-hint-title{font-size:13.5px;color:var(--secondary)}
+.connect-disclosure{margin-top:10px}
+.connect-disclosure summary{cursor:pointer;font-size:13px;font-weight:500;color:#3ecf8e;list-style:none}
+.connect-disclosure summary::-webkit-details-marker{display:none}
+.connect-disclosure summary::before{content:"+ ";color:var(--tertiary)}
+.connect-disclosure[open] summary::before{content:"– "}
+.connect-disclosure p{margin:10px 0;color:var(--tertiary);font-size:13px}
+.sheet .provider-card{padding:14px 16px;text-align:center}
+.sheet-body .field{margin-bottom:22px}

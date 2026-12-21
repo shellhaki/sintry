@@ -26,11 +26,9 @@ function addByoDialog(ctx: Ctx, invoker: HTMLElement): void {
   const errorBox = h("div", {});
   const submit = h("button", { class: "btn btn-primary", type: "submit" }, "Add bucket") as HTMLButtonElement;
   const form = h("form", { class: "dialog-body", novalidate: true },
-    h("p", { class: "muted", style: "margin-bottom:18px" },
-      "Any S3-compatible bucket: AWS S3, Cloudflare R2, Backblaze B2, MinIO. Use write-only credentials scoped to this bucket where your provider allows it. Credentials are envelope-encrypted and never shown again."),
-    field("Name", name, "Defaults to the bucket name."),
+    field("Name", name),
     h("div", { class: "form-grid" },
-      field("Bucket", bucket), field("Region", region, "Optional for some providers.")),
+      field("Bucket", bucket), field("Region", region)),
     field("Endpoint", endpoint),
     field("Access key ID", accessKey),
     field("Secret access key", secretKey),
@@ -38,7 +36,6 @@ function addByoDialog(ctx: Ctx, invoker: HTMLElement): void {
     h("div", { class: "dialog-actions" }, submit),
   );
   const close = openSheet({ title: "Add your own bucket",
-    subtitle: "Encrypted copies land here — storage you control, independent of your provider.",
     body: form, variant: "drawer", invoker });
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -190,12 +187,10 @@ export function openWebhookModal(ctx: Ctx, invoker?: HTMLElement): void {
   const webhookAdd = h("button", { class: "btn btn-primary", type: "submit" }, "Add webhook") as HTMLButtonElement;
   const secretBox = h("div", { "aria-live": "polite" });
   const form = h("form", { novalidate: true },
-    field("Endpoint URL", webhookUrl,
-      "HTTPS only. Alert events are signed; verify the signature with the secret shown once after adding."),
+    field("Endpoint URL", webhookUrl, "HTTPS only. Events are signed."),
     secretBox,
     h("div", { class: "sheet-actions" }, webhookAdd));
   openSheet({ title: "Add a webhook",
-    subtitle: "Get paged where your team already looks when a backup or proof fails.",
     body: form, variant: "modal", ...(invoker ? { invoker } : {}) });
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -234,7 +229,7 @@ export function settingsScreen(ctx: Ctx): HTMLElement {
         const orgName = textInput({ id: "org-name", value: ctx.me.org.name, maxlength: 120, required: true });
         const orgSave = h("button", { class: "btn btn-primary", type: "submit" }, "Save name") as HTMLButtonElement;
         const form = h("form", { novalidate: true },
-          field("Workspace name", orgName, "Shown in the workspace switcher."),
+          field("Workspace name", orgName),
           h("div", { class: "sheet-actions" }, orgSave));
         const close = openSheet({ title: "Rename workspace", body: form, variant: "modal", invoker });
         form.addEventListener("submit", async (event) => {

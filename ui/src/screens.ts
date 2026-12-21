@@ -658,18 +658,18 @@ export function overviewScreen(ctx: Ctx): HTMLElement {
 
 const PROVIDER_HINTS: Record<string, { title: string; body: string; sql: string }> = {
   neon: {
-    title: "Neon: use the direct connection string",
-    body: "In the Neon console, copy the direct (non-pooled) connection string — the host must not contain -pooler. Pooled connections can break pg_dump. Create a read-only role so Sintry can never write to your database:",
+    title: "Use the direct host — no -pooler.",
+    body: "Pooled connections can break pg_dump.",
     sql: "CREATE ROLE sintry_backup LOGIN PASSWORD 'choose-a-strong-password';\nGRANT pg_read_all_data TO sintry_backup;",
   },
   supabase: {
-    title: "Supabase: direct or session-mode only",
-    body: "Use the direct connection string, or the session-mode pooler on port 5432. Transaction-mode pooling (port 6543) does not suit pg_dump. Note: files in Supabase Storage are not part of a database backup. Create a read-only role:",
+    title: "Direct or session mode (5432), not 6543.",
+    body: "Storage files are not part of a database backup.",
     sql: "CREATE ROLE sintry_backup LOGIN PASSWORD 'choose-a-strong-password';\nGRANT pg_read_all_data TO sintry_backup;",
   },
   generic: {
-    title: "Any Postgres host",
-    body: "Sintry connects from outside, so the host must be reachable and allowlist Sintry's egress IPs if your provider firewalls by IP. Require TLS with ?sslmode=require, and use a read-only role:",
+    title: "Reachable host, TLS required.",
+    body: "Allowlist Sintry's egress IPs if your provider firewalls by IP.",
     sql: "CREATE ROLE sintry_backup LOGIN PASSWORD 'choose-a-strong-password';\nGRANT pg_read_all_data TO sintry_backup;",
   },
 };
@@ -692,27 +692,25 @@ export function connectForm(ctx: Ctx, onDone?: () => void): HTMLElement {
   const hintBox = h("div", {});
   const resultBox = h("div", { "aria-live": "polite" });
   const errorBox = h("div", {});
-  const testBtn = h("button", { class: "btn btn-ghost", type: "button" }, "Check connection string") as HTMLButtonElement;
+  const testBtn = h("button", { class: "btn btn-ghost", type: "button" }, "Check connection") as HTMLButtonElement;
   const submitBtn = h("button", { class: "btn btn-primary", type: "submit" }, "Start watching") as HTMLButtonElement;
   const cancelBtn = h("button", { class: "btn btn-ghost", type: "button" }, "Cancel");
   cancelBtn.addEventListener("click", () => { if (onDone) onDone(); else navigate("#/databases"); });
 
   const renderHint = () => {
     const hint = PROVIDER_HINTS[provider] ?? PROVIDER_HINTS.generic!;
-    hintBox.replaceChildren(h("div", { class: "notice notice-ok" },
-      h("p", { class: "notice-title" }, hint.title),
-      h("p", {}, hint.body),
-      h("pre", { class: "code", style: "margin-top:10px" }, hint.sql)));
+    hintBox.replaceChildren(h("div", { class: "connect-hint" },
+      h("p", { class: "connect-hint-title" }, hint.title),
+      h("details", { class: "connect-disclosure" },
+        h("summary", {}, "Need a read-only role?"),
+        h("p", {}, hint.body),
+        h("pre", { class: "code" }, hint.sql))));
   };
 
   const providerCards = (["neon", "supabase", "generic"] as const).map((key) => {
-    const labels = {
-      neon: ["Neon", "Direct connection string, no -pooler host."],
-      supabase: ["Supabase", "Direct or session-mode pooler (5432)."],
-      generic: ["Other Postgres", "Any reachable host with TLS."],
-    } as const;
+    const labels = { neon: "Neon", supabase: "Supabase", generic: "Other" } as const;
     const card = h("button", { class: "provider-card", type: "button", "aria-pressed": key === provider ? "true" : "false" },
-      h("b", {}, labels[key][0]), h("span", {}, labels[key][1]));
+      h("b", {}, labels[key]));
     card.addEventListener("click", () => {
       provider = key;
       for (const el of providerCards) el.setAttribute("aria-pressed", el === card ? "true" : "false");
@@ -738,7 +736,7 @@ export function connectForm(ctx: Ctx, onDone?: () => void): HTMLElement {
             `Parsed: ${tested.database} on ${tested.host}:${tested.port} as ${tested.username}.${detected}`),
           ...(tested.warnings.length
             ? tested.warnings.map((w) => h("p", {}, w))
-            : [h("p", {}, "No warnings. The live connection test runs in the worker with the first backup — the API never opens a raw connection to your database.")]),
+            : [h("p", {}, "No warnings.")]),
         ));
       if (!name.value.trim()) name.value = tested.database;
       return true;
@@ -755,15 +753,14 @@ export function connectForm(ctx: Ctx, onDone?: () => void): HTMLElement {
   const form = h("form", { novalidate: true },
     h("div", { class: "provider-row", role: "group", "aria-label": "Where is this database hosted?" }, ...providerCards),
     hintBox,
-    field("Connection string", connection,
-      "Envelope-encrypted at rest, never shown again. Use the read-only role above, not your admin user."),
+    field("Connection string", connection, "Encrypted, never shown again."),
     h("div", { style: "display:flex;gap:10px;margin:-4px 0 20px;flex-wrap:wrap" }, testBtn),
     resultBox,
     h("div", { class: "form-grid" },
-      field("Name", name, "How it appears on the watch floor."),
-      field("Backup interval", interval, "Sintry slows down automatically if dumps take long — never more often than 3× the dump time."),
+      field("Name", name),
+      field("Backup interval", interval, "Slows down if dumps run long."),
     ),
-    field("Storage", storage, "Where encrypted copies land. Managed storage or your own bucket."),
+    field("Storage", storage),
     errorBox,
     h("div", { class: "sheet-actions" }, cancelBtn, submitBtn),
   );
@@ -805,12 +802,7 @@ export function connectForm(ctx: Ctx, onDone?: () => void): HTMLElement {
   })();
 
   renderHint();
-  return h("div", {},
-    h("div", { class: "steps", "aria-label": "Progress" },
-      h("span", { class: "step step-on" }, h("span", { class: "dot" }, "1"), "Connection"),
-      h("span", { class: "step" }, h("span", { class: "dot" }, "2"), "First backup"),
-      h("span", { class: "step" }, h("span", { class: "dot" }, "3"), "Verified")),
-    form);
+  return form;
 }
 
 /** Primary connect path: right slide-in drawer, no page change. */
@@ -819,7 +811,6 @@ export function openConnectDrawer(ctx: Ctx, invoker?: HTMLElement): void {
   const body = connectForm(ctx, () => close());
   close = openSheet({
     title: "Connect a database",
-    subtitle: "Under five minutes: paste a connection string, pick where copies land, and Sintry proves the first restore before calling it healthy.",
     body, variant: "drawer", ...(invoker ? { invoker } : {}),
   });
 }
@@ -837,8 +828,7 @@ export function connectScreen(ctx: Ctx): HTMLElement {
   return h("div", {},
     h("div", { class: "page-head" },
       h("div", {},
-        h("h1", { class: "page-title" }, "Connect a database"),
-        h("p", { class: "page-sub" }, "Under five minutes: paste a connection string, pick where copies land, and Sintry proves the first restore before calling it healthy."))),
+        h("h1", { class: "page-title" }, "Connect a database"))),
     h("div", { class: "panel" }, connectForm(ctx)),
   );
 }

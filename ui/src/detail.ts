@@ -47,10 +47,9 @@ function restoreDialog(backup: Backup, db: Database, invoker: HTMLElement): void
   const submit = h("button", { class: "btn btn-primary", type: "submit" }, "Queue restore") as HTMLButtonElement;
   const form = h("form", { class: "dialog-body", novalidate: true },
     h("p", { class: "muted", style: "margin-bottom:18px" },
-      `Restore the backup from ${absoluteTime(backup.finishedAt ?? backup.startedAt)} (${formatBytes(backup.sizeBytes)}) into a target database. The target's contents are replaced. Prefer a fresh, empty database.`),
-    field("Target connection string", target, "Encrypted for the job, never stored in plain text or shown again."),
-    field("Confirm database name", confirm,
-      `Only if the target is ${db.name} itself — restoring over the source needs the typed name.`),
+      `Backup from ${absoluteTime(backup.finishedAt ?? backup.startedAt)} (${formatBytes(backup.sizeBytes)}). The target's contents are replaced.`),
+    field("Target connection string", target, "Encrypted, never shown again."),
+    field("Confirm database name", confirm, `Only when restoring over ${db.name} itself.`),
     errorBox,
     h("div", { class: "dialog-actions" }, submit),
   );
@@ -194,13 +193,13 @@ function policyTab(db: Database, policy: Policy, rerender: () => void): HTMLElem
   const form = h("form", { novalidate: true },
     h("div", { class: "form-grid" },
       field("Backup interval", interval),
-      field("Interval floor (minutes)", floor, "Sintry never backs up more often than this, and never more often than 3× the last dump duration."),
+      field("Interval floor (minutes)", floor, "Never more often than 3× the last dump."),
       field("Keep every backup (hours)", keepAll),
       field("Then daily copies (days)", daily),
       field("Then weekly copies (weeks)", weekly),
       field("Then monthly copies (months)", monthly),
     ),
-    field("Verification", mode, "Sampled verification means some backups are not restore-tested; health will say so honestly."),
+    field("Verification", mode, "Sampled = some copies not restore-tested."),
     errorBox,
     h("div", { class: "sheet-actions" }, save),
   );
@@ -235,7 +234,7 @@ function policyTab(db: Database, policy: Policy, rerender: () => void): HTMLElem
   const editBtn = h("button", { class: "btn btn-primary", type: "button" }, "Edit policy");
   editBtn.addEventListener("click", () => {
     closeSheet = openSheet({ title: `Policy — ${db.name}`,
-      subtitle: "Interval, retention rings and verification. The newest verified backup is never pruned.",
+      subtitle: "The newest verified backup is never pruned.",
       body: form, variant: "drawer", invoker: editBtn });
   });
   const row = (label: string, value: string) => h("div", { class: "ov-row" },
@@ -299,7 +298,7 @@ function settingsTab(db: Database, ctx: Ctx): HTMLElement {
     const confirmBtn = h("button", { class: "btn btn-danger", type: "submit" }, "Delete") as HTMLButtonElement;
     const form = h("form", { class: "dialog-body", novalidate: true },
       h("p", { class: "muted", style: "margin-bottom:18px" },
-        "Sintry stops watching this database. Backup files in your bucket are never deleted by this. If backups exist, their history is kept and watching is paused instead."),
+        "Stops watching. Backup files in your bucket are kept."),
       field(`Type “${db.name}” to confirm`, typed),
       h("div", { class: "dialog-actions" }, confirmBtn),
     );
