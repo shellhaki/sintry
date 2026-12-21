@@ -6,7 +6,9 @@ export const PALETTE_ITEMS: PaletteItem[] = [
   { label: "Connect database", hint: "Neon, Supabase or generic Postgres", path: "#/connect" },
   { label: "Storage", hint: "Managed and bring-your-own buckets", path: "#/storage" },
   { label: "Alerts", hint: "Failures and verification problems", path: "#/alerts" },
-  { label: "Settings", hint: "Workspace, webhooks and audit log", path: "#/settings" },
+  { label: "Settings", hint: "Profile, workspace and webhooks", path: "#/settings" },
+  { label: "Team", hint: "Members and invites", path: "#/settings/team" },
+  { label: "Audit log", hint: "Activity: connects, backups, downloads", path: "#/settings/audit" },
 ];
 
 /** Case-insensitive substring match over label + hint; empty query lists all. */

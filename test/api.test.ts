@@ -55,6 +55,7 @@ class FakeDb implements Db {
     alerts: [],
     audit_events: [],
     webhooks: [],
+    org_invites: [],
   };
 
   seed(table: string, row: Row): Row {
@@ -250,12 +251,29 @@ class FakeDb implements Db {
           user_id: user.id,
           org_id: user.org_id,
           email: user.email,
+          name: user.name ?? null,
           role: user.role,
         },
       ];
     }
     if (/FROM users WHERE email/i.test(sql)) {
       return (t.users ?? []).filter((r) => r.email === params[0]);
+    }
+    if (/FROM users WHERE org_id/i.test(sql)) {
+      return (t.users ?? []).filter((r) => r.org_id === params[0]);
+    }
+    if (/FROM users WHERE id = \$1 AND org_id = \$2/i.test(sql)) {
+      return (t.users ?? []).filter((r) => r.id === params[0] && r.org_id === params[1]);
+    }
+    if (/FROM org_invites WHERE org_id = \$1 AND status = \$2/i.test(sql)) {
+      return [...(t.org_invites ?? [])]
+        .filter((r) => r.org_id === params[0] && r.status === params[1]).reverse();
+    }
+    if (/FROM org_invites WHERE email = \$1 AND status = \$2/i.test(sql)) {
+      const rows = (t.org_invites ?? [])
+        .filter((r) => r.email === params[0] && r.status === params[1]);
+      const latest = rows[rows.length - 1];
+      return latest ? [latest] : [];
     }
     if (/FROM orgs WHERE id/i.test(sql)) {
       return (t.orgs ?? []).filter((r) => r.id === params[0]);
@@ -331,7 +349,11 @@ class FakeDb implements Db {
       return [...(t.audit_events ?? [])]
         .filter((r) => r.org_id === params[0])
         .reverse()
-        .slice(0, Number(params[1] ?? 100));
+        .slice(0, Number(params[1] ?? 100))
+        .map((r) => ({
+          ...r,
+          actor_email: (t.users ?? []).find((u) => u.id === r.actor_user_id)?.email ?? null,
+        }));
     }
     throw new Error(`FakeDb: unhandled SELECT: ${sql}`);
   }
@@ -1078,6 +1100,107 @@ describe("webhooks, alerts, audit", () => {
     expect(arr(audit.body.auditEvents).map((a) => a.action)).toContain("database.connected");
     const badLimit = await call(h, "GET", "/v1/audit-events?limit=0", { cookie });
     expect(badLimit.status).toBe(400);
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+// Team members + invites (v16)
+// ---------------------------------------------------------------------------
+
+describe("team members and invites", () => {
+  test("owner invites, invitee signs in into the same org with the invited role", async () => {
+    const h = makeHarness();
+    const owner = await signIn(h, "ada@example.com");
+
+    const invited = await call(h, "POST", "/v1/team/invites", {
+      cookie: owner.cookie,
+      body: { email: "Grace@Example.com", role: "admin" },
+    });
+    expect(invited.status).toBe(201);
+    expect(rec(invited.body.invite).email).toBe("grace@example.com");
+    expect(rec(invited.body.invite).role).toBe("admin");
+    expect(rec(invited.body.invite).status).toBe("pending");
+    expect(h.emails.at(-1)?.to).toEqual(["grace@example.com"]);
+
+    const team = await call(h, "GET", "/v1/team", { cookie: owner.cookie });
+    expect(arr(team.body.members).map((m) => m.email)).toEqual(["ada@example.com"]);
+    expect(arr(team.body.invites)).toHaveLength(1);
+
+    const grace = await signIn(h, "grace@example.com");
+    expect(grace.org.id).toBe(owner.org.id);
+    expect(grace.user.role).toBe("admin");
+    expect(h.db.tables.orgs).toHaveLength(1);
+
+    const after = await call(h, "GET", "/v1/team", { cookie: owner.cookie });
+    expect(arr(after.body.members).map((m) => m.email).sort())
+      .toEqual(["ada@example.com", "grace@example.com"]);
+    expect(arr(after.body.invites)).toHaveLength(0);
+    expect((h.db.tables.audit_events ?? []).map((a) => a.action))
+      .toContain("team.invited");
+    expect((h.db.tables.audit_events ?? []).map((a) => a.action))
+      .toContain("team.joined");
+  });
+
+  test("member cannot invite; existing accounts and duplicates are rejected honestly", async () => {
+    const h = makeHarness();
+    const owner = await signIn(h, "ada@example.com");
+    await call(h, "POST", "/v1/team/invites", {
+      cookie: owner.cookie, body: { email: "mem@example.com", role: "member" },
+    });
+    const member = await signIn(h, "mem@example.com");
+    const denied = await call(h, "POST", "/v1/team/invites", {
+      cookie: member.cookie, body: { email: "x@example.com", role: "member" },
+    });
+    expect(denied.status).toBe(403);
+
+    const existing = await call(h, "POST", "/v1/team/invites", {
+      cookie: owner.cookie, body: { email: "mem@example.com", role: "member" },
+    });
+    expect(existing.status).toBe(409);
+
+    const other = await signIn(h, "other@example.com");
+    expect(other.org.id).not.toBe(owner.org.id);
+    const crossOrg = await call(h, "POST", "/v1/team/invites", {
+      cookie: owner.cookie, body: { email: "other@example.com", role: "member" },
+    });
+    expect(crossOrg.status).toBe(409);
+  });
+
+  test("revoke invite and remove member; owner and self are protected", async () => {
+    const h = makeHarness();
+    const owner = await signIn(h, "ada@example.com");
+    const invited = await call(h, "POST", "/v1/team/invites", {
+      cookie: owner.cookie, body: { email: "pending@example.com", role: "member" },
+    });
+    const revoked = await call(h, "DELETE",
+      `/v1/team/invites/${String(rec(invited.body.invite).id)}`, { cookie: owner.cookie });
+    expect(revoked.body.deleted).toBe(true);
+
+    await call(h, "POST", "/v1/team/invites", {
+      cookie: owner.cookie, body: { email: "mem@example.com", role: "member" },
+    });
+    const member = await signIn(h, "mem@example.com");
+    const removeSelf = await call(h, "DELETE",
+      `/v1/team/members/${String(owner.user.id)}`, { cookie: owner.cookie });
+    expect(removeSelf.status).toBe(400);
+    const removed = await call(h, "DELETE",
+      `/v1/team/members/${String(member.user.id)}`, { cookie: owner.cookie });
+    expect(removed.body.deleted).toBe(true);
+    const meAfter = await call(h, "GET", "/v1/me", { cookie: member.cookie });
+    expect(meAfter.status).toBe(401);
+  });
+
+  test("username can be set and is returned by me", async () => {
+    const h = makeHarness();
+    const { cookie } = await signIn(h, "ada@example.com");
+    const patched = await call(h, "PATCH", "/v1/me", {
+      cookie, body: { name: "Ada Lovelace" },
+    });
+    expect(patched.status).toBe(200);
+    expect(rec(patched.body.user).name).toBe("Ada Lovelace");
+    const me = await call(h, "GET", "/v1/me", { cookie });
+    expect(rec(me.body.user).name).toBe("Ada Lovelace");
   });
 });
 

@@ -1965,3 +1965,6 @@ html[data-theme="dark"] .landing.sb,.landing.sb{--sb-bg:#171717;--sb-card:#1c1c1
 .connect-disclosure p{margin:10px 0;color:var(--tertiary);font-size:13px}
 .sheet .provider-card{padding:14px 16px;text-align:center}
 .sheet-body .field{margin-bottom:22px}
+
+/* v16: settings section anchors clear the top bar */
+.prefs-h2{scroll-margin-top:72px}

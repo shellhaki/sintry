@@ -1,8 +1,8 @@
-import { api, ApiError, type StorageTarget } from "./api.ts";
+import { api, ApiError, type StorageTarget, type TeamInvite, type TeamMember } from "./api.ts";
 import type { Ctx } from "./screens.ts";
 import { busyButton, emptyState, errorState, field, h, healthBadge, icon, mark, openDialog, openSheet, spinner, textInput, toast } from "./dom.ts";
 import { absoluteTime, relativeTime, shortId, titleCaseRule } from "./format.ts";
-import { navigate } from "./router.ts";
+import { navigate, type SettingsSection } from "./router.ts";
 import { swr } from "./cache.ts";
 
 function errText(error: unknown): string {
@@ -218,12 +218,28 @@ export function openWebhookModal(ctx: Ctx, invoker?: HTMLElement): void {
   });
 }
 
-export function settingsScreen(ctx: Ctx): HTMLElement {
+const AUDIT_LABELS: Record<string, string> = {
+  "database.connected": "Database connected",
+  "database.deleted": "Database removed",
+  "database.backup_requested": "Backup requested",
+  "backup.downloaded": "Backup downloaded",
+  "backup.restore_requested": "Restore requested",
+  "backup.restored": "Backup restored",
+  "team.invited": "Teammate invited",
+  "team.invite_revoked": "Invite revoked",
+  "team.member_removed": "Member removed",
+  "team.joined": "Teammate joined",
+};
+
+export function settingsScreen(ctx: Ctx, section: SettingsSection = "preferences"): HTMLElement {
   const root = h("div", {}, spinner("Loading settings…"));
-  const render = ({ webhooks, auditEvents }: {
+  const render = ({ webhooks, auditEvents, members, invites }: {
     webhooks: Awaited<ReturnType<typeof api.webhooks>>["webhooks"];
     auditEvents: Awaited<ReturnType<typeof api.auditEvents>>["auditEvents"];
+    members: TeamMember[];
+    invites: TeamInvite[];
   }) => {
+      const canManage = ctx.me.user.role === "owner" || ctx.me.user.role === "admin";
 
       const openOrgRename = (invoker: HTMLElement) => {
         const orgName = textInput({ id: "org-name", value: ctx.me.org.name, maxlength: 120, required: true });
@@ -246,6 +262,61 @@ export function settingsScreen(ctx: Ctx): HTMLElement {
         });
       };
 
+      const openUsername = (invoker: HTMLElement) => {
+        const nameInput = textInput({ id: "me-name",
+          value: ctx.me.user.name ?? "", maxlength: 80, required: true,
+          placeholder: "Your name" });
+        const save = h("button", { class: "btn btn-primary", type: "submit" }, "Save") as HTMLButtonElement;
+        const form = h("form", { novalidate: true },
+          field("Username", nameInput),
+          h("div", { class: "sheet-actions" }, save));
+        const close = openSheet({ title: "Username", body: form, variant: "modal", invoker });
+        form.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          if (!nameInput.value.trim()) { toast("Username cannot be empty.", "error"); nameInput.focus(); return; }
+          busyButton(save, true, "Saving…");
+          try {
+            const me = await api.patchMe(nameInput.value.trim());
+            ctx.setMe(me);
+            close();
+            toast("Username saved.");
+            ctx.rerender();
+          } catch (error) { toast(errText(error), "error"); busyButton(save, false); }
+        });
+      };
+
+      const openInvite = (invoker: HTMLElement) => {
+        const email = textInput({ id: "invite-email", type: "email",
+          placeholder: "teammate@example.com", autocomplete: "off", required: true });
+        const role = h("select", { class: "input", id: "invite-role", "aria-label": "Role" },
+          h("option", { value: "member" }, "Member"),
+          ...(ctx.me.user.role === "owner"
+            ? [h("option", { value: "admin" }, "Admin")] : [])) as HTMLSelectElement;
+        const submit = h("button", { class: "btn btn-primary", type: "submit" },
+          "Send invite") as HTMLButtonElement;
+        const form = h("form", { novalidate: true },
+          field("Email", email, "They sign in with this email to join."),
+          field("Role", role),
+          h("div", { class: "sheet-actions" }, submit));
+        const close = openSheet({ title: "Invite a teammate", body: form, variant: "modal", invoker });
+        form.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          if (!email.value.trim().includes("@")) {
+            toast("Enter a valid email address.", "error"); email.focus(); return;
+          }
+          busyButton(submit, true, "Inviting…");
+          try {
+            const result = await api.inviteMember(email.value.trim(),
+              role.value as "admin" | "member");
+            close();
+            toast(result.emailSent
+              ? `Invite sent to ${result.invite.email}.`
+              : `Invite created for ${result.invite.email}. Email is not configured, so tell them to sign in with that address.`);
+            ctx.rerender();
+          } catch (error) { toast(errText(error), "error"); busyButton(submit, false); }
+        });
+      };
+
       const addWebhookBtn = h("button", { class: "btn btn-primary", type: "button" },
         icon("plus", 15), "Add webhook");
       addWebhookBtn.addEventListener("click", () => openWebhookModal(ctx, addWebhookBtn));
@@ -265,11 +336,60 @@ export function settingsScreen(ctx: Ctx): HTMLElement {
           del);
       });
 
+      const inviteBtn = h("button", { class: "btn btn-primary", type: "button" },
+        icon("plus", 15), "Invite member");
+      inviteBtn.addEventListener("click", () => openInvite(inviteBtn));
+
+      const memberRows = members.map((member) => {
+        const canRemove = canManage && !member.isYou && member.role !== "owner"
+          && (member.role !== "admin" || ctx.me.user.role === "owner");
+        const remove = h("button", { class: "btn btn-danger btn-small", type: "button",
+          "aria-label": `Remove ${member.email}` }, "Remove") as HTMLButtonElement;
+        remove.addEventListener("click", async () => {
+          busyButton(remove, true, "Removing…");
+          try { await api.removeMember(member.id); toast(`${member.email} removed.`); ctx.rerender(); }
+          catch (error) { toast(errText(error), "error"); busyButton(remove, false); }
+        });
+        return h("tr", {},
+          h("td", { class: "cell-main" },
+            h("b", {}, member.name || member.email.split("@")[0] || member.email),
+            member.isYou ? h("span", { class: "pill pill-ok", style: "margin-left:8px" }, "You") : null,
+            h("div", { class: "db-meta" }, member.email)),
+          h("td", { "data-label": "Role" },
+            h("span", { class: "pill" }, member.role)),
+          h("td", { class: "num", "data-label": "Last sign-in",
+            title: absoluteTime(member.lastLoginAt) },
+            member.lastLoginAt ? relativeTime(member.lastLoginAt) : "never"),
+          h("td", { class: "num", "data-label": "Action" }, canRemove ? remove : null));
+      });
+
+      const inviteRows = invites.map((invite) => {
+        const revoke = h("button", { class: "btn btn-ghost btn-small", type: "button",
+          "aria-label": `Revoke invite for ${invite.email}` }, "Revoke") as HTMLButtonElement;
+        revoke.addEventListener("click", async () => {
+          busyButton(revoke, true, "Revoking…");
+          try { await api.revokeInvite(invite.id); toast("Invite revoked."); ctx.rerender(); }
+          catch (error) { toast(errText(error), "error"); busyButton(revoke, false); }
+        });
+        return h("tr", {},
+          h("td", { class: "cell-main" },
+            h("b", {}, invite.email),
+            h("span", { class: "pill pill-warn", style: "margin-left:8px" }, "Pending"),
+            h("div", { class: "db-meta" },
+              `invited ${relativeTime(invite.createdAt)} · expires ${relativeTime(invite.expiresAt)}`)),
+          h("td", { "data-label": "Role" }, h("span", { class: "pill" }, invite.role)),
+          h("td", { class: "num", "data-label": "Last sign-in" }, "—"),
+          h("td", { class: "num", "data-label": "Action" }, canManage ? revoke : null));
+      });
+
       const auditRows = auditEvents.map((event) => h("tr", {},
         h("td", { class: "cell-main" },
-          h("b", {}, titleCaseRule(event.action.replace(".", "_"))),
-          h("div", { class: "db-meta mono" },
-            `${event.targetType ?? "—"}${event.targetId ? ` · ${shortId(event.targetId)}` : ""}${event.ip ? ` · ${event.ip}` : ""}`)),
+          h("b", {}, AUDIT_LABELS[event.action]
+            ?? titleCaseRule(event.action.replaceAll(".", "_"))),
+          h("div", { class: "db-meta" },
+            [event.actorEmail, event.targetType,
+             event.targetId ? shortId(event.targetId) : null]
+              .filter(Boolean).join(" · ") || "—")),
         h("td", { class: "num", "data-label": "When", title: absoluteTime(event.createdAt) },
           relativeTime(event.createdAt)),
       ));
@@ -291,12 +411,30 @@ export function settingsScreen(ctx: Ctx): HTMLElement {
           h("h2", { class: "prefs-h2" }, "Profile information"),
           h("div", { class: "pref-card" },
             prefRow("Primary email", "Used for account notifications", emailInput),
+            prefRow("Username", "Shown to your team",
+              (() => { const b = h("button", { class: "btn btn-ghost btn-small", type: "button" },
+                  ctx.me.user.name || "Set username", " · Edit");
+                b.addEventListener("click", () => openUsername(b)); return b; })()),
             prefRow("Role", null, roleInput),
             prefRow("Workspace name", "Shown in the workspace switcher",
               (() => { const b = h("button", { class: "btn btn-ghost btn-small", type: "button" },
                   ctx.me.org.name, " · Rename");
                 b.addEventListener("click", () => openOrgRename(b)); return b; })()),
           ),
+          h("div", { style: "display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap" },
+            h("h2", { class: "prefs-h2", id: "team" }, "Team"),
+            canManage ? inviteBtn : null),
+          h("p", { class: "page-sub" },
+            "People who can see this workspace. Invites join by signing in with their email."),
+          h("div", { class: "ledger", style: "margin-top:16px" },
+            h("table", {},
+              h("caption", { class: "sr-only" }, "Team members and pending invites"),
+              h("thead", {}, h("tr", {},
+                h("th", { scope: "col" }, "Member"),
+                h("th", { scope: "col" }, "Role"),
+                h("th", { scope: "col", class: "num" }, "Last sign-in"),
+                h("th", { scope: "col", class: "num" }, ""))),
+              h("tbody", {}, ...memberRows, ...inviteRows))),
           h("h2", { class: "prefs-h2", id: "connections" }, "Connections"),
           h("p", { class: "page-sub" }, "Connect Sintry alerts with other services."),
           h("div", { class: "panel", style: "margin-top:16px" },
@@ -306,7 +444,7 @@ export function settingsScreen(ctx: Ctx): HTMLElement {
               ? h("div", { class: "ledger", style: "margin-top:20px" }, ...webhookRows)
               : h("p", { class: "muted", style: "margin-top:16px" }, "No webhooks yet. Alerts still arrive by email.")),
           h("h2", { class: "prefs-h2", id: "audit" }, "Audit log"),
-          h("p", { class: "page-sub" }, "Connects, downloads, and restores, newest first."),
+          h("p", { class: "page-sub" }, "Activity, newest first."),
           auditEvents.length
             ? h("div", { class: "ledger", style: "margin-top:16px" },
                 h("table", {},
@@ -321,10 +459,17 @@ export function settingsScreen(ctx: Ctx): HTMLElement {
             h("dt", {}, "Workspace ID"), h("dd", { class: "mono" }, ctx.me.org.id)),
         ),
       );
+      if (section !== "preferences") {
+        requestAnimationFrame(() => {
+          document.getElementById(section)?.scrollIntoView({ block: "start" });
+        });
+      }
   };
   void swr("settings", async () => {
-      const [{ webhooks }, { auditEvents }] = await Promise.all([api.webhooks(), api.auditEvents(100)]);
-      return { webhooks, auditEvents };
+      const [{ webhooks }, { auditEvents }, team] = await Promise.all([
+        api.webhooks(), api.auditEvents(100), api.team(),
+      ]);
+      return { webhooks, auditEvents, members: team.members, invites: team.invites };
     }, render).catch((error: unknown) => guard(ctx, error, root));
   return root;
 }

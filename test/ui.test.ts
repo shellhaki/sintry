@@ -60,7 +60,9 @@ describe("parseRoute", () => {
     expect(parseRoute("#/databases/abc-123")).toEqual({ name: "database", id: "abc-123" });
     expect(parseRoute("#/storage")).toEqual({ name: "storage" });
     expect(parseRoute("#/alerts")).toEqual({ name: "alerts" });
-    expect(parseRoute("#/settings")).toEqual({ name: "settings" });
+    expect(parseRoute("#/settings")).toEqual({ name: "settings", section: "preferences" });
+    expect(parseRoute("#/settings/team")).toEqual({ name: "settings", section: "team" });
+    expect(parseRoute("#/settings/audit")).toEqual({ name: "settings", section: "audit" });
     expect(parseRoute("#/nope")).toEqual({ name: "not-found" });
     expect(parseRoute("#/databases/")).toEqual({ name: "databases" });
   });
@@ -89,14 +91,16 @@ describe("apiErrorMessage", () => {
 import { filterPalette } from "../ui/src/palette.ts";
 describe("filterPalette", () => {
   test("empty query lists all destinations", () => {
-    expect(filterPalette("").length).toBe(6);
-    expect(filterPalette("  ").length).toBe(6);
+    expect(filterPalette("").length).toBe(8);
+    expect(filterPalette("  ").length).toBe(8);
     expect(filterPalette("overview").map((i) => i.path)).toEqual(["#/"]);
     expect(filterPalette("databases").map((i) => i.path)).toContain("#/databases");
   });
   test("matches label and hint case-insensitively", () => {
     expect(filterPalette("STOR").map((i) => i.path)).toEqual(["#/storage"]);
     expect(filterPalette("webhooks").map((i) => i.path)).toEqual(["#/settings"]);
+    expect(filterPalette("audit").map((i) => i.path)).toContain("#/settings/audit");
+    expect(filterPalette("team").map((i) => i.path)).toContain("#/settings/team");
     expect(filterPalette("nope")).toEqual([]);
   });
 });

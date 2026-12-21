@@ -1,6 +1,6 @@
 import type { HealthState } from "./format.ts";
 
-export interface User { id: string; email: string; role: string }
+export interface User { id: string; email: string; name: string | null; role: string }
 export interface Org { id: string; name: string; plan: string }
 export interface Me { user: User; org: Org }
 export type Provider = "neon" | "supabase" | "generic";
@@ -41,8 +41,16 @@ export interface Alert {
   message: string | null; openedAt: string; resolvedAt: string | null; channelsNotified: unknown;
 }
 export interface Webhook { id: string; url: string; createdAt: string }
+export interface TeamMember {
+  id: string; email: string; name: string | null; role: string;
+  lastLoginAt: string | null; createdAt: string | null; isYou: boolean;
+}
+export interface TeamInvite {
+  id: string; email: string; role: string; status: string;
+  expiresAt: string | null; createdAt: string | null;
+}
 export interface AuditEvent {
-  id: string; actorId: string | null; action: string; targetType: string | null;
+  id: string; actorId: string | null; actorEmail: string | null; action: string; targetType: string | null;
   targetId: string | null; ip: string | null; createdAt: string;
 }
 export interface TestConnectionResult {
@@ -135,4 +143,12 @@ export const api = {
   deleteWebhook: (id: string) =>
     request<{ id: string; deleted: boolean }>(`/v1/webhooks/${encodeURIComponent(id)}`, { method: "DELETE" }),
   auditEvents: (limit = 100) => request<{ auditEvents: AuditEvent[] }>(`/v1/audit-events?limit=${limit}`),
+  patchMe: (name: string) => request<Me>("/v1/me", { method: "PATCH", body: JSON.stringify({ name }) }),
+  team: () => request<{ members: TeamMember[]; invites: TeamInvite[] }>("/v1/team"),
+  inviteMember: (email: string, role: "admin" | "member") =>
+    post<{ invite: TeamInvite; emailSent: boolean }>("/v1/team/invites", { email, role }),
+  revokeInvite: (id: string) =>
+    request<{ id: string; deleted: boolean }>(`/v1/team/invites/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  removeMember: (id: string) =>
+    request<{ id: string; deleted: boolean }>(`/v1/team/members/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };

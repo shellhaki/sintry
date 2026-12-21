@@ -39,6 +39,7 @@ type Variables = {
   userId: string;
   orgId: string;
   email: string;
+  name: string | null;
   role: string;
 };
 type AppContext = Context<{ Variables: Variables }>;
@@ -176,12 +177,21 @@ export function deriveHealthState(input: HealthInputs, now: Date = new Date()): 
 // ---------------------------------------------------------------------------
 
 type OrgRow = { id: string; name: string; plan: string };
-type UserRow = { id: string; org_id: string; email: string; role: string };
+type UserRow = {
+  id: string; org_id: string; email: string; name: string | null; role: string;
+  last_login_at?: string | Date | null; created_at?: string | Date;
+};
+type InviteRow = {
+  id: string; org_id: string; email: string; role: string; status: string;
+  invited_by: string | null; expires_at: string | Date;
+  created_at: string | Date;
+};
 type SessionRow = {
   session_id: string;
   user_id: string;
   org_id: string;
   email: string;
+  name: string | null;
   role: string;
 };
 type DatabaseRow = {
@@ -260,6 +270,7 @@ type AuditRow = {
   id: string;
   org_id: string;
   actor_user_id: string | null;
+  actor_email?: string | null;
   action: string;
   target_type: string | null;
   target_id: string | null;
@@ -355,6 +366,10 @@ const verifySchema = z
   .object({ email: emailSchema, code: z.string().regex(/^\d{6}$/, "Enter the 6-digit code from your email.") })
   .strict();
 const patchOrgSchema = z.object({ name: z.string().trim().min(1).max(120) }).strict();
+const patchMeSchema = z.object({ name: z.string().trim().min(1).max(80) }).strict();
+const createInviteSchema = z
+  .object({ email: emailSchema, role: z.enum(["admin", "member"]).default("member") })
+  .strict();
 const testConnectionSchema = z
   .object({ connectionString: z.string().trim().min(1).max(2048) })
   .strict();
@@ -502,6 +517,56 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
         JSON.stringify(metadata),
       ],
     );
+  }
+
+  /** Best-effort transactional email; returns whether it was sent. */
+  async function sendEmail(to: string, subject: string, text: string): Promise<boolean> {
+    if (!env.EMAIL_PROVIDER_API_KEY || !env.ALERT_FROM_EMAIL) return false;
+    try {
+      const res = await fetchFn("https://api.resend.com/emails", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${env.EMAIL_PROVIDER_API_KEY}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ from: env.ALERT_FROM_EMAIL, to: [to], subject, text }),
+      });
+      if (!res.ok) console.error("email send failed", res.status);
+      return res.ok;
+    } catch {
+      console.error("email send failed", "network");
+      return false;
+    }
+  }
+
+  function serializeMember(row: UserRow, youId: string) {
+    return {
+      id: row.id,
+      email: row.email,
+      name: row.name ?? null,
+      role: row.role,
+      lastLoginAt: toIso(row.last_login_at ?? null),
+      createdAt: toIso(row.created_at ?? null),
+      isYou: row.id === youId,
+    };
+  }
+
+  function serializeInvite(row: InviteRow) {
+    return {
+      id: row.id,
+      email: row.email,
+      role: row.role,
+      status: row.status,
+      expiresAt: toIso(row.expires_at),
+      createdAt: toIso(row.created_at),
+    };
+  }
+
+  /** Owner/admin gate for team management. */
+  function requireTeamManager(c: AppContext): void {
+    if (c.get("role") !== "owner" && c.get("role") !== "admin") {
+      throw new SintryError("forbidden", "Only workspace owners and admins can manage the team.", 403);
+    }
   }
 
   async function getOrg(orgId: string): Promise<OrgRow> {
@@ -678,26 +743,11 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
       [crypto.randomUUID(), email, codeHash, new Date(now.getTime() + LOGIN_CODE_TTL_MS).toISOString()],
     );
 
-    if (env.EMAIL_PROVIDER_API_KEY && env.ALERT_FROM_EMAIL) {
-      try {
-        const res = await fetchFn("https://api.resend.com/emails", {
-          method: "POST",
-          headers: {
-            authorization: `Bearer ${env.EMAIL_PROVIDER_API_KEY}`,
-            "content-type": "application/json",
-          },
-          body: JSON.stringify({
-            from: env.ALERT_FROM_EMAIL,
-            to: [email],
-            subject: "Your Sintry sign-in code",
-            text: `Your Sintry sign-in code is ${code}. It expires in 10 minutes. If you did not ask for this, you can ignore this email.`,
-          }),
-        });
-        if (!res.ok) console.error("login code email failed", res.status);
-      } catch {
-        console.error("login code email failed", "network");
-      }
-    }
+    await sendEmail(
+      email,
+      "Your Sintry sign-in code",
+      `Your Sintry sign-in code is ${code}. It expires in 10 minutes. If you did not ask for this, you can ignore this email.`,
+    );
     return c.json(generic);
   });
 
@@ -736,23 +786,51 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
       now.toISOString(),
     ]);
 
-    // First login creates the user and their org (owner role).
+    // First login creates the user and their org (owner role) — unless a
+    // pending team invite for this email says otherwise, in which case the
+    // user joins the inviting org with the invited role.
     let user = (
-      await db.query<UserRow>(`SELECT id, org_id, email, role FROM users WHERE email = $1`, [email])
+      await db.query<UserRow>(`SELECT id, org_id, email, name, role FROM users WHERE email = $1`, [email])
     )[0];
     if (!user) {
-      const orgId = crypto.randomUUID();
-      const localPart = (email.split("@")[0] ?? "").replace(/[^a-z0-9 _-]/gi, "").trim();
-      const orgName = localPart ? `${localPart}'s workspace` : "My workspace";
-      await db.query(`INSERT INTO orgs (id, name, plan) VALUES ($1, $2, 'free')`, [orgId, orgName]);
-      user = { id: crypto.randomUUID(), org_id: orgId, email, role: "owner" };
-      await db.query(`INSERT INTO users (id, org_id, email, role) VALUES ($1, $2, $3, $4)`, [
-        user.id,
-        user.org_id,
-        user.email,
-        user.role,
-      ]);
+      const invites = await db.query<InviteRow>(
+        `SELECT id, org_id, email, role, status, invited_by, expires_at, created_at
+           FROM org_invites WHERE email = $1 AND status = $2
+          ORDER BY created_at DESC LIMIT 1`,
+        [email, "pending"],
+      );
+      const invite = invites[0];
+      if (invite && new Date(invite.expires_at).getTime() > now.getTime()) {
+        user = { id: crypto.randomUUID(), org_id: invite.org_id, email, name: null, role: invite.role };
+        await db.query(`INSERT INTO users (id, org_id, email, role) VALUES ($1, $2, $3, $4)`, [
+          user.id, user.org_id, user.email, user.role,
+        ]);
+        await db.query(
+          `UPDATE org_invites SET status = $2, accepted_at = $3 WHERE id = $1`,
+          [invite.id, "accepted", now.toISOString()],
+        );
+        await db.query(
+          `INSERT INTO audit_events
+             (id, org_id, actor_user_id, actor_type, action, target_type, target_id, ip, metadata)
+           VALUES ($1, $2, $3, 'user', 'team.joined', 'user', $3, $4, $5::jsonb)`,
+          [crypto.randomUUID(), invite.org_id, user.id, clientIp(c),
+           JSON.stringify({ role: invite.role })],
+        );
+      } else {
+        const orgId = crypto.randomUUID();
+        const localPart = (email.split("@")[0] ?? "").replace(/[^a-z0-9 _-]/gi, "").trim();
+        const orgName = localPart ? `${localPart}'s workspace` : "My workspace";
+        await db.query(`INSERT INTO orgs (id, name, plan) VALUES ($1, $2, 'free')`, [orgId, orgName]);
+        user = { id: crypto.randomUUID(), org_id: orgId, email, name: null, role: "owner" };
+        await db.query(`INSERT INTO users (id, org_id, email, role) VALUES ($1, $2, $3, $4)`, [
+          user.id, user.org_id, user.email, user.role,
+        ]);
+      }
     }
+    await db.query(
+      `UPDATE users SET last_login_at = $2, email_verified_at = $2 WHERE id = $1`,
+      [user.id, now.toISOString()],
+    );
 
     const token = randomToken();
     const tokenHash = await hmacHex(env.SESSION_SECRET, `session:${token}`);
@@ -778,7 +856,7 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
     });
     const org = await getOrg(user.org_id);
     return c.json({
-      user: { id: user.id, email: user.email, role: user.role },
+      user: { id: user.id, email: user.email, name: user.name ?? null, role: user.role },
       org: { id: org.id, name: org.name, plan: org.plan },
     });
   });
@@ -809,7 +887,7 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
 
     const tokenHash = await hmacHex(env.SESSION_SECRET, `session:${token}`);
     const rows = await db.query<SessionRow>(
-      `SELECT s.id AS session_id, u.id AS user_id, u.org_id, u.email, u.role
+      `SELECT s.id AS session_id, u.id AS user_id, u.org_id, u.email, u.name, u.role
          FROM sessions s
          JOIN users u ON u.id = s.user_id
         WHERE s.token_hash = $1 AND s.expires_at > $2 AND s.revoked_at IS NULL`,
@@ -820,6 +898,7 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
     c.set("userId", session.user_id);
     c.set("orgId", session.org_id);
     c.set("email", session.email);
+    c.set("name", session.name ?? null);
     c.set("role", session.role);
     await next();
   });
@@ -829,7 +908,7 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
   app.get("/v1/me", async (c) => {
     const org = await getOrg(c.get("orgId"));
     return c.json({
-      user: { id: c.get("userId"), email: c.get("email"), role: c.get("role") },
+      user: { id: c.get("userId"), email: c.get("email"), name: c.get("name"), role: c.get("role") },
       org: { id: org.id, name: org.name, plan: org.plan },
     });
   });
@@ -848,6 +927,153 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
     const org = rows[0];
     if (!org) throw notFound("Organisation");
     return c.json({ id: org.id, name: org.name, plan: org.plan });
+  });
+
+  app.patch("/v1/me", async (c) => {
+    const { name } = await parseBody(c, patchMeSchema);
+    const rows = await db.query<UserRow>(
+      `UPDATE users SET name = $2 WHERE id = $1 AND org_id = $3
+        RETURNING id, org_id, email, name, role`,
+      [c.get("userId"), name, c.get("orgId")],
+    );
+    const user = rows[0];
+    if (!user) throw notFound("User");
+    const org = await getOrg(c.get("orgId"));
+    return c.json({
+      user: { id: user.id, email: user.email, name: user.name ?? null, role: user.role },
+      org: { id: org.id, name: org.name, plan: org.plan },
+    });
+  });
+
+  // -- team ----------------------------------------------------------------------
+  // Members are users rows in the org. Invites pre-authorise an email to
+  // join with a role; signing in with that email accepts (see auth verify).
+
+  app.get("/v1/team", async (c) => {
+    const members = await db.query<UserRow>(
+      `SELECT id, org_id, email, name, role, last_login_at, created_at
+         FROM users WHERE org_id = $1 ORDER BY created_at ASC`,
+      [c.get("orgId")],
+    );
+    const invites = await db.query<InviteRow>(
+      `SELECT id, org_id, email, role, status, invited_by, expires_at, created_at
+         FROM org_invites WHERE org_id = $1 AND status = $2
+        ORDER BY created_at DESC`,
+      [c.get("orgId"), "pending"],
+    );
+    return c.json({
+      members: members.map((row) => serializeMember(row, c.get("userId"))),
+      invites: invites
+        .filter((row) => new Date(row.expires_at).getTime() > Date.now())
+        .map(serializeInvite),
+    });
+  });
+
+  app.post("/v1/team/invites", async (c) => {
+    requireTeamManager(c);
+    const body = await parseBody(c, createInviteSchema);
+    const inviteRole = body.role ?? "member";
+    if (inviteRole === "admin" && c.get("role") !== "owner") {
+      throw new SintryError("forbidden", "Only the workspace owner can invite an admin.", 403);
+    }
+    const existing = await db.query<UserRow>(
+      `SELECT id, org_id, email, name, role FROM users WHERE email = $1`, [body.email],
+    );
+    if (existing[0]) {
+      throw new SintryError(
+        "already_member",
+        existing[0].org_id === c.get("orgId")
+          ? "That email is already on your team."
+          : "That email already has a Sintry account in another workspace.",
+        409,
+      );
+    }
+    const pending = await db.query<InviteRow>(
+      `SELECT id, org_id, email, role, status, invited_by, expires_at, created_at
+         FROM org_invites WHERE email = $1 AND status = $2
+        ORDER BY created_at DESC LIMIT 1`,
+      [body.email, "pending"],
+    );
+    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    let invite: InviteRow;
+    if (pending[0] && pending[0].org_id !== c.get("orgId")
+        && new Date(pending[0].expires_at).getTime() > Date.now()) {
+      throw new SintryError(
+        "already_invited",
+        "That email already has a pending invite to another workspace.",
+        409,
+      );
+    }
+    if (pending[0] && pending[0].org_id === c.get("orgId")) {
+      // Re-invite refreshes role and expiry instead of duplicating.
+      const rows = await db.query<InviteRow>(
+        `UPDATE org_invites SET role = $2, expires_at = $3, invited_by = $4
+          WHERE id = $1 AND org_id = $5
+          RETURNING id, org_id, email, role, status, invited_by, expires_at, created_at`,
+        [pending[0].id, inviteRole, expiresAt.toISOString(), c.get("userId"), c.get("orgId")],
+      );
+      invite = rows[0] ?? pending[0];
+    } else {
+      invite = {
+        id: crypto.randomUUID(), org_id: c.get("orgId"), email: body.email,
+        role: inviteRole, status: "pending", invited_by: c.get("userId"),
+        expires_at: expiresAt.toISOString(), created_at: new Date().toISOString(),
+      };
+      await db.query(
+        `INSERT INTO org_invites (id, org_id, email, role, status, invited_by, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [invite.id, invite.org_id, invite.email, invite.role, invite.status,
+         invite.invited_by, expiresAt.toISOString()],
+      );
+    }
+    const org = await getOrg(c.get("orgId"));
+    const appUrl = (env.APP_URL ?? "").replace(/\/$/, "");
+    const emailSent = await sendEmail(
+      body.email,
+      `You've been invited to ${org.name} on Sintry`,
+      `${c.get("email")} invited you to join ${org.name} on Sintry as ${inviteRole}. ` +
+        `Sign in with this email address${appUrl ? ` at ${appUrl}` : ""} and you'll land in their workspace. ` +
+        `The invite expires in 7 days.`,
+    );
+    await audit(c, "team.invited", "invite", invite.id, { email: body.email, role: inviteRole });
+    return c.json({ invite: serializeInvite(invite), emailSent }, 201);
+  });
+
+  app.delete("/v1/team/invites/:id", async (c) => {
+    requireTeamManager(c);
+    const id = paramId(c);
+    const rows = await db.query<{ id: string }>(
+      `UPDATE org_invites SET status = $3
+        WHERE id = $1 AND org_id = $2 AND status = $4 RETURNING id`,
+      [id, c.get("orgId"), "revoked", "pending"],
+    );
+    if (!rows[0]) throw notFound("Invite");
+    await audit(c, "team.invite_revoked", "invite", id, {});
+    return c.json({ id, deleted: true });
+  });
+
+  app.delete("/v1/team/members/:id", async (c) => {
+    requireTeamManager(c);
+    const id = paramId(c);
+    if (id === c.get("userId")) {
+      throw new SintryError("validation_error", "You cannot remove yourself.", 400);
+    }
+    const rows = await db.query<UserRow>(
+      `SELECT id, org_id, email, name, role FROM users WHERE id = $1 AND org_id = $2`,
+      [id, c.get("orgId")],
+    );
+    const target = rows[0];
+    if (!target) throw notFound("Member");
+    if (target.role === "owner") {
+      throw new SintryError("forbidden", "The workspace owner cannot be removed.", 403);
+    }
+    if (target.role === "admin" && c.get("role") !== "owner") {
+      throw new SintryError("forbidden", "Only the workspace owner can remove an admin.", 403);
+    }
+    await db.query(`DELETE FROM sessions WHERE user_id = $1`, [id]);
+    await db.query(`DELETE FROM users WHERE id = $1 AND org_id = $2`, [id, c.get("orgId")]);
+    await audit(c, "team.member_removed", "user", id, { email: target.email, role: target.role });
+    return c.json({ id, deleted: true });
   });
 
   // -- databases ---------------------------------------------------------------
@@ -1344,15 +1570,19 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
       throw new SintryError("validation_error", "limit: must be a whole number from 1 to 500", 400);
     }
     const rows = await db.query<AuditRow>(
-      `SELECT id, org_id, actor_user_id, action, target_type, target_id, ip, created_at
-         FROM audit_events WHERE org_id = $1
-        ORDER BY created_at DESC LIMIT $2`,
+      `SELECT a.id, a.org_id, a.actor_user_id, u.email AS actor_email,
+              a.action, a.target_type, a.target_id, a.ip, a.created_at
+         FROM audit_events a
+         LEFT JOIN users u ON u.id = a.actor_user_id
+        WHERE a.org_id = $1
+        ORDER BY a.created_at DESC LIMIT $2`,
       [c.get("orgId"), limitResult.data],
     );
     return c.json({
       auditEvents: rows.map((row) => ({
         id: row.id,
         actorId: row.actor_user_id,
+        actorEmail: row.actor_email ?? null,
         action: row.action,
         targetType: row.target_type,
         targetId: row.target_id,

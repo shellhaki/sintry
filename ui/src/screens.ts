@@ -611,7 +611,7 @@ export function overviewScreen(ctx: Ctx): HTMLElement {
         panel("Needs attention", "#/alerts", "Alerts", ...attention),
         panel("Largest latest copies", "#/storage", "Storage", ...sizeBars),
         panel("Recent backups", "#/databases", "Databases", ...backupRows),
-        panel("Recent activity", "#/settings", "Audit log", ...activity),
+        panel("Recent activity", "#/settings/audit", "Audit log", ...activity),
         panel("Storage", "#/storage", "Manage",
           ...(targets.length
             ? targets.slice(0, 4).map((t) => h("div", { class: "ov-row" },

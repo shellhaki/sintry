@@ -89,7 +89,7 @@ function avatarMenu(initial: string, doLogout: () => Promise<void>): HTMLElement
     "aria-label": `Account menu: ${me?.user.email ?? ""}`, "aria-haspopup": "menu",
     "aria-expanded": "false" }, initial) as HTMLButtonElement;
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-  const name = (me?.user.email ?? "").split("@")[0] || "Account";
+  const name = me?.user.name || (me?.user.email ?? "").split("@")[0] || "Account";
   const item = (label: string, ic: "users" | "shield" | "book", href: string) =>
     h("a", { class: "menu-item", href, role: "menuitem" }, icon(ic, 16), h("span", {}, label));
   const signOut = h("button", { class: "menu-item menu-signout", type: "button", role: "menuitem" },
@@ -146,10 +146,7 @@ function shell(route: Route, content: HTMLElement): HTMLElement {
         "aria-label": "Connect database" },
         icon("plus", 20), h("span", { class: "rail-tip" }, "Connect database"));
       b.addEventListener("click", () => openConnectDrawer(ctx, b)); return b; })(),
-    h("div", { class: "rail-foot" },
-      h("a", { class: "rail-item", href: "#/welcome", "aria-label": "Landing page" },
-        icon("globe", 20), h("span", { class: "rail-tip" }, "Landing page")),
-      logout),
+    h("div", { class: "rail-foot" }, logout),
   );
 
   // Top bar (Studio header): logo / workspace left; Search ⌘K, avatar right.
@@ -255,8 +252,12 @@ function secondarySidebar(route: Route): HTMLElement {
       item("#/alerts", "Alerts", "bell", route.name === "alerts"),
     ]),
     group("workspace", "Workspace", [
-      item("#/settings", "Settings", "settings", route.name === "settings"),
-      item("#/welcome", "Landing page", "home", false),
+      item("#/settings", "Settings", "settings",
+        route.name === "settings" && route.section === "preferences"),
+      item("#/settings/team", "Team", "users",
+        route.name === "settings" && route.section === "team"),
+      item("#/settings/audit", "Audit log", "book",
+        route.name === "settings" && route.section === "audit"),
     ]),
     group("databases", "Your databases", [search, list]),
   );
@@ -294,13 +295,15 @@ function render(): void {
     : route.name === "database" ? databaseScreen(ctx, route.id)
     : route.name === "storage" ? storageScreen(ctx)
     : route.name === "alerts" ? alertsScreen(ctx)
-    : route.name === "settings" ? settingsScreen(ctx)
+    : route.name === "settings" ? settingsScreen(ctx, route.section)
     : emptyState("This page is not being watched",
         "The route does not exist. Your databases, however, are still exactly where you left them.",
         h("a", { class: "btn btn-primary", href: "#/" }, "Back to overview"));
 
   root!.replaceChildren(shell(route, content));
-  window.scrollTo({ top: 0 });
+  if (!(route.name === "settings" && route.section !== "preferences")) {
+    window.scrollTo({ top: 0 });
+  }
 }
 
 window.addEventListener("hashchange", render);
