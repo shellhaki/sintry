@@ -1981,6 +1981,6 @@ html[data-theme="light"] .auth-card{background:#fff;border-color:rgba(0,0,0,.1);
 html[data-theme="light"] .auth-card .btn-primary{background:#3ecf8e;color:#0b2e1d}
 html[data-theme="light"] .auth-card .btn-primary:hover{background:#72e4ad}
 html[data-theme="light"] .auth-card .input{background:#fff;border-color:rgba(0,0,0,.16)}
-html[data-theme="light"] .notice-card{background:rgba(255,255,255,.97);
-  box-shadow:0 24px 64px rgba(0,0,0,.16)}
+html[data-theme="light"] .notice-card{background:rgba(255,255,255,.97);color:var(--text);
+  border-color:var(--line-strong);box-shadow:0 24px 64px rgba(0,0,0,.16)}
 html[data-theme="light"] pre.code{color:#333;background:#f7f7f7}
