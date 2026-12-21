@@ -1,0 +1,390 @@
+import { api, ApiError, type Backup, type Database, type Policy, type Verification } from "./api.ts";
+import type { Ctx } from "./screens.ts";
+import { busyButton, emptyState, errorState, field, h, healthBadge, mark, openDialog, spinner, textInput, toast } from "./dom.ts";
+import { absoluteTime, formatBytes, formatDuration, formatInterval, relativeTime, shortId, titleCaseRule } from "./format.ts";
+import { navigate } from "./router.ts";
+
+function errText(error: unknown): string {
+  return error instanceof Error ? error.message : "Something went wrong. Try again.";
+}
+
+function backupPill(backup: Backup): HTMLElement {
+  if (backup.status === "succeeded") return h("span", { class: "pill pill-ok" }, "succeeded");
+  if (backup.status === "failed") return h("span", { class: "pill pill-bad" }, "failed");
+  if (backup.status === "running") return h("span", { class: "pill pill-warn" }, "running");
+  return h("span", { class: "pill" }, backup.status);
+}
+
+function checkRows(verification: Verification): HTMLElement {
+  const checks = verification.checks ?? {};
+  const entries = Object.entries(checks);
+  if (entries.length === 0) {
+    return h("p", { class: "muted" }, verification.error ?? "No check detail recorded.");
+  }
+  return h("div", { class: "check-list" },
+    ...entries.map(([name, check]) => {
+      const passed = check?.passed === true;
+      const detail = Object.entries(check ?? {})
+        .filter(([key]) => key !== "passed")
+        .map(([key, value]) => `${key}: ${typeof value === "object" ? JSON.stringify(value) : String(value)}`)
+        .join(" · ");
+      return h("div", { class: "check-row" },
+        mark(20, passed ? "healthy" : "failing"),
+        h("div", { class: "grow" },
+          h("b", {}, titleCaseRule(name.replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase())),
+          detail ? h("div", { class: "sha" }, detail) : null),
+        h("span", { class: `pill ${passed ? "pill-ok" : "pill-bad"}` }, passed ? "passed" : "failed"),
+      );
+    }));
+}
+
+function restoreDialog(backup: Backup, db: Database, invoker: HTMLElement): void {
+  const target = h("textarea", { id: "restore-target", class: "input input-mono", rows: 3, autocomplete: "off",
+    spellcheck: "false", placeholder: "postgres://user:••••@host:5432/new-database?sslmode=require" }) as HTMLTextAreaElement;
+  const confirm = textInput({ id: "restore-confirm", autocomplete: "off", placeholder: "Only needed when restoring over the source" });
+  const errorBox = h("div", {});
+  const submit = h("button", { class: "btn btn-primary", type: "submit" }, "Queue restore") as HTMLButtonElement;
+  const form = h("form", { class: "dialog-body", novalidate: true },
+    h("p", { class: "muted", style: "margin-bottom:18px" },
+      `Restore the backup from ${absoluteTime(backup.finishedAt ?? backup.startedAt)} (${formatBytes(backup.sizeBytes)}) into a target database. The target's contents are replaced. Prefer a fresh, empty database.`),
+    field("Target connection string", target, "Encrypted for the job, never stored in plain text or shown again."),
+    field("Confirm database name", confirm,
+      `Only if the target is ${db.name} itself — restoring over the source needs the typed name.`),
+    errorBox,
+    h("div", { class: "dialog-actions" }, submit),
+  );
+  const close = openDialog("Restore backup", form, invoker);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    errorBox.replaceChildren();
+    if (!target.value.trim()) {
+      errorBox.replaceChildren(h("div", { class: "notice notice-bad", role: "alert" },
+        h("p", {}, "Paste the target connection string.")));
+      target.focus();
+      return;
+    }
+    busyButton(submit, true, "Queueing…");
+    try {
+      const result = await api.restore(backup.id, {
+        targetConnectionString: target.value.trim(),
+        ...(confirm.value.trim() ? { confirmDatabaseName: confirm.value.trim() } : {}),
+      });
+      target.value = "";
+      close();
+      toast(result.warnings.length
+        ? `Restore queued. Heads up: ${result.warnings[0]}`
+        : "Restore queued. The worker decrypts, restores, and audits it.");
+    } catch (error) {
+      errorBox.replaceChildren(h("div", { class: "notice notice-bad", role: "alert" }, h("p", {}, errText(error))));
+      busyButton(submit, false);
+    }
+  });
+}
+
+async function toggleVerifications(row: HTMLElement, backup: Backup): Promise<void> {
+  const existing = row.nextElementSibling;
+  if (existing?.classList.contains("verify-row")) { existing.remove(); return; }
+  const cell = h("td", { colspan: 6 }, spinner("Loading verification proof…"));
+  const detailRow = h("tr", { class: "verify-row" }, cell);
+  row.after(detailRow);
+  try {
+    const { verifications } = await api.verifications(backup.id);
+    if (verifications.length === 0) {
+      cell.replaceChildren(h("p", { class: "muted" },
+        backup.status === "succeeded"
+          ? "No verification recorded yet for this backup. It does not count as proof until one passes."
+          : "Verification runs after a backup succeeds."));
+      return;
+    }
+    cell.replaceChildren(...verifications.map((verification) =>
+      h("div", { style: "margin-bottom:16px" },
+        h("div", { style: "display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:10px" },
+          h("span", { class: `pill ${verification.status === "passed" ? "pill-ok" : verification.status === "failed" ? "pill-bad" : "pill-warn"}` },
+            `verification ${verification.status}`),
+          h("span", { class: "mono muted" },
+            `${absoluteTime(verification.finishedAt ?? verification.startedAt)} · ${formatDuration(verification.durationMs)}`),
+          verification.error ? h("span", { class: "muted" }, verification.error) : null,
+        ),
+        checkRows(verification),
+      )));
+  } catch (error) {
+    cell.replaceChildren(h("p", { role: "alert" }, errText(error)));
+  }
+}
+
+function backupsTab(db: Database, backups: Backup[]): HTMLElement {
+  if (backups.length === 0) {
+    return emptyState("No backups yet",
+      db.health === "paused"
+        ? "Watching is paused, so no new backups are being taken."
+        : "The first backup is queued. It appears here with its verification proof as soon as the worker finishes.");
+  }
+  const rows = backups.map((backup) => {
+    const verifyBtn = h("button", { class: "btn btn-ghost btn-small", type: "button",
+      "aria-label": `Verification proof for backup ${shortId(backup.id)}` }, "Proof");
+    const downloadBtn = h("button", { class: "btn btn-ghost btn-small", type: "button",
+      ...(backup.status !== "succeeded" ? { disabled: true } : {}) }, "Download") as HTMLButtonElement;
+    const restoreBtn = h("button", { class: "btn btn-ghost btn-small", type: "button",
+      ...(backup.status !== "succeeded" ? { disabled: true } : {}) }, "Restore");
+    const manifest = backup.manifest;
+    const fingerprint = manifest?.schemaFingerprint;
+    const tr = h("tr", {},
+      h("td", { class: "cell-main" },
+        h("div", { style: "display:flex;gap:10px;align-items:center;flex-wrap:wrap" },
+          h("b", {}, absoluteTime(backup.finishedAt ?? backup.startedAt)), backupPill(backup)),
+        h("div", { class: "db-meta mono" },
+          `${shortId(backup.id)}${fingerprint ? ` · ${fingerprint.tables} tables · ${fingerprint.sequences} sequences` : ""}${manifest?.postgresVersion ? ` · PG ${manifest.postgresVersion}` : ""}`),
+        backup.error ? h("div", { class: "db-meta", style: "color:var(--red)" }, backup.error) : null,
+        backup.sha256 ? h("div", { class: "sha", title: backup.sha256 }, `sha256 ${backup.sha256.slice(0, 24)}…`) : null,
+      ),
+      h("td", { class: "num", "data-label": "Size" }, formatBytes(backup.sizeBytes)),
+      h("td", { class: "num", "data-label": "Duration" },
+        formatDuration(manifest?.durationMs ?? null)),
+      h("td", { "data-label": "Actions" },
+        h("div", { class: "actions" }, verifyBtn, downloadBtn, restoreBtn)),
+    );
+    verifyBtn.addEventListener("click", () => void toggleVerifications(tr, backup));
+    downloadBtn.addEventListener("click", async () => {
+      busyButton(downloadBtn, true, "Signing…");
+      try {
+        const { url, expiresInSeconds } = await api.download(backup.id);
+        toast(`Download link signed — valid ${Math.round(expiresInSeconds / 60)} minutes. The file is encrypted; decrypt with your Sintry key material.`);
+        window.open(url, "_blank", "noopener");
+      } catch (error) { toast(errText(error), "error"); }
+      finally { busyButton(downloadBtn, false); }
+    });
+    restoreBtn.addEventListener("click", () => restoreDialog(backup, db, restoreBtn));
+    return tr;
+  });
+  return h("div", { class: "ledger" },
+    h("table", {},
+      h("caption", { class: "sr-only" }, `Backups for ${db.name} with verification proof, download and restore`),
+      h("thead", {}, h("tr", {},
+        h("th", { scope: "col" }, "Backup"),
+        h("th", { scope: "col", class: "num" }, "Size"),
+        h("th", { scope: "col", class: "num" }, "Duration"),
+        h("th", { scope: "col", class: "num" }, "Actions"),
+      )),
+      h("tbody", {}, ...rows),
+    ));
+}
+
+function policyTab(db: Database, policy: Policy, rerender: () => void): HTMLElement {
+  const number = (id: string, value: number, min: number, max: number) =>
+    textInput({ id, type: "number", value: String(value), min: String(min), max: String(max), required: true });
+  const interval = h("select", { id: "p-interval", class: "input" },
+    ...[[15, "Every 15 minutes"], [60, "Hourly"], [360, "Every 6 hours"], [720, "Every 12 hours"], [1440, "Daily"], [10080, "Weekly"]]
+      .map(([value, label]) => h("option", { value: String(value), ...(value === db.intervalMinutes ? { selected: true } : {}) }, String(label))),
+  ) as HTMLSelectElement;
+  const floor = number("p-floor", policy.intervalFloorMinutes, 15, 10080);
+  const keepAll = number("p-keepall", policy.retention.keepAllHours, 0, 8784);
+  const daily = number("p-daily", policy.retention.dailyDays, 0, 3660);
+  const weekly = number("p-weekly", policy.retention.weeklyWeeks, 0, 520);
+  const monthly = number("p-monthly", policy.retention.monthlyMonths, 0, 240);
+  const mode = h("select", { id: "p-mode", class: "input" },
+    h("option", { value: "every", ...(policy.verificationMode === "every" ? { selected: true } : {}) },
+      "Verify every backup (recommended)"),
+    h("option", { value: "sampled", ...(policy.verificationMode === "sampled" ? { selected: true } : {}) },
+      "Sampled verification"),
+  ) as HTMLSelectElement;
+  const errorBox = h("div", {});
+  const save = h("button", { class: "btn btn-primary", type: "submit" }, "Save policy") as HTMLButtonElement;
+
+  const form = h("form", { novalidate: true },
+    h("div", { class: "big-mark" },
+      mark(84, db.health),
+      h("div", { class: "retention-rings", "aria-label": "Retention layers" },
+        h("span", { class: "pill" }, `every backup · ${policy.retention.keepAllHours}h`),
+        h("span", { class: "pill" }, `daily · ${policy.retention.dailyDays}d`),
+        h("span", { class: "pill" }, `weekly · ${policy.retention.weeklyWeeks}w`),
+        h("span", { class: "pill" }, `monthly · ${policy.retention.monthlyMonths}m`),
+      ),
+      h("p", { class: "muted", style: "max-width:520px" },
+        "The rings are the retention layers. The newest verified backup is never pruned, whatever the numbers say."),
+    ),
+    h("div", { class: "form-grid", style: "margin-top:26px" },
+      field("Backup interval", interval),
+      field("Interval floor (minutes)", floor, "Sintry never backs up more often than this, and never more often than 3× the last dump duration."),
+      field("Keep every backup (hours)", keepAll),
+      field("Then daily copies (days)", daily),
+      field("Then weekly copies (weeks)", weekly),
+      field("Then monthly copies (months)", monthly),
+    ),
+    field("Verification", mode, "Sampled verification means some backups are not restore-tested; health will say so honestly."),
+    errorBox,
+    h("div", { style: "display:flex;justify-content:flex-end" }, save),
+  );
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    errorBox.replaceChildren();
+    const values = [floor, keepAll, daily, weekly, monthly].map((input) => Number(input.value));
+    if (values.some((v) => !Number.isInteger(v) || v < 0)) {
+      errorBox.replaceChildren(h("div", { class: "notice notice-bad", role: "alert" },
+        h("p", {}, "Retention values must be whole numbers, zero or more.")));
+      return;
+    }
+    busyButton(save, true, "Saving…");
+    try {
+      if (Number(interval.value) !== db.intervalMinutes) {
+        await api.patchDatabase(db.id, { intervalMinutes: Number(interval.value) });
+      }
+      await api.putPolicy(db.id, {
+        intervalFloorMinutes: values[0] ?? 15,
+        retention: { keepAllHours: values[1] ?? 0, dailyDays: values[2] ?? 0, weeklyWeeks: values[3] ?? 0, monthlyMonths: values[4] ?? 0 },
+        verificationMode: mode.value as "every" | "sampled",
+      });
+      toast("Policy saved.");
+      rerender();
+    } catch (error) {
+      errorBox.replaceChildren(h("div", { class: "notice notice-bad", role: "alert" }, h("p", {}, errText(error))));
+      busyButton(save, false);
+    }
+  });
+  return h("div", { class: "panel" }, form);
+}
+
+function settingsTab(db: Database, ctx: Ctx): HTMLElement {
+  const name = textInput({ id: "s-name", value: db.name, required: true, maxlength: 120 });
+  const saveName = h("button", { class: "btn btn-ghost", type: "submit" }, "Rename") as HTMLButtonElement;
+  const pauseBtn = h("button", { class: "btn btn-ghost", type: "button" },
+    db.status === "paused" ? "Resume watching" : "Pause watching") as HTMLButtonElement;
+  const deleteBtn = h("button", { class: "btn btn-danger", type: "button" }, "Stop watching and delete") as HTMLButtonElement;
+
+  const renameForm = h("form", { novalidate: true },
+    field("Database name", name),
+    h("div", { style: "display:flex;justify-content:flex-end" }, saveName));
+  renameForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!name.value.trim()) { toast("Name cannot be empty.", "error"); return; }
+    busyButton(saveName, true, "Saving…");
+    try { await api.patchDatabase(db.id, { name: name.value.trim() }); toast("Renamed."); ctx.rerender(); }
+    catch (error) { toast(errText(error), "error"); busyButton(saveName, false); }
+  });
+
+  pauseBtn.addEventListener("click", async () => {
+    busyButton(pauseBtn, true, "Working…");
+    try {
+      await api.patchDatabase(db.id, { status: db.status === "paused" ? "watching" : "paused" });
+      toast(db.status === "paused" ? "Watching resumed." : "Watching paused. Existing backups stay put.");
+      ctx.rerender();
+    } catch (error) { toast(errText(error), "error"); busyButton(pauseBtn, false); }
+  });
+
+  deleteBtn.addEventListener("click", () => {
+    const typed = textInput({ id: "del-confirm", autocomplete: "off", placeholder: db.name });
+    const confirmBtn = h("button", { class: "btn btn-danger", type: "submit" }, "Delete") as HTMLButtonElement;
+    const form = h("form", { class: "dialog-body", novalidate: true },
+      h("p", { class: "muted", style: "margin-bottom:18px" },
+        "Sintry stops watching this database. Backup files in your bucket are never deleted by this. If backups exist, their history is kept and watching is paused instead."),
+      field(`Type “${db.name}” to confirm`, typed),
+      h("div", { class: "dialog-actions" }, confirmBtn),
+    );
+    const close = openDialog("Delete database", form, deleteBtn);
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (typed.value.trim() !== db.name) { toast("Typed name does not match.", "error"); typed.focus(); return; }
+      busyButton(confirmBtn, true, "Deleting…");
+      try {
+        const result = await api.deleteDatabase(db.id);
+        close();
+        toast(result.message ?? "Database deleted.");
+        navigate("#/");
+      } catch (error) { toast(errText(error), "error"); busyButton(confirmBtn, false); }
+    });
+  });
+
+  return h("div", { class: "grid-2" },
+    h("div", { class: "panel" },
+      h("h3", { class: "section-title", style: "margin-bottom:18px" }, "Identity"), renameForm,
+      h("dl", { class: "kv", style: "margin-top:22px" },
+        h("dt", {}, "Provider"), h("dd", {}, db.provider),
+        h("dt", {}, "Postgres"), h("dd", { class: "mono" }, db.postgresVersion ?? "detected on first backup"),
+        h("dt", {}, "Database ID"), h("dd", { class: "mono" }, db.id),
+        h("dt", {}, "Status"), h("dd", {}, db.status),
+      )),
+    h("div", { class: "panel" },
+      h("h3", { class: "section-title", style: "margin-bottom:12px" }, "Watching"),
+      h("p", { class: "muted", style: "margin-bottom:18px" },
+        db.status === "paused"
+          ? "Paused: no scheduled backups, no alerts about overdue copies."
+          : `Backing up ${formatInterval(db.intervalMinutes)}, verifying each copy, alerting on failure.`),
+      h("div", { style: "display:flex;gap:10px;flex-wrap:wrap" }, pauseBtn, deleteBtn),
+    ),
+  );
+}
+
+export function databaseScreen(ctx: Ctx, id: string): HTMLElement {
+  const root = h("div", {}, spinner("Loading database…"));
+  void (async () => {
+    try {
+      const [db, backupsResult, policy] = await Promise.all([
+        api.database(id), api.backups(id), api.policy(id),
+      ]);
+      const backupBtn = h("button", { class: "btn btn-primary", type: "button" }, "Back up now") as HTMLButtonElement;
+      backupBtn.addEventListener("click", async () => {
+        busyButton(backupBtn, true, "Queueing…");
+        try {
+          await api.backupNow(db.id);
+          toast("Backup queued. Verification follows automatically — refresh in a moment for proof.");
+          window.setTimeout(ctx.rerender, 2500);
+        } catch (error) { toast(errText(error), "error"); busyButton(backupBtn, false); }
+      });
+
+      const tabNames = ["Backups", "Policy", "Settings"] as const;
+      const tabBar = h("div", { class: "tabs", role: "tablist", "aria-label": "Database sections" });
+      const tabBody = h("div", { role: "tabpanel" });
+      const renderTab = (name: typeof tabNames[number]) => {
+        for (const button of Array.from(tabBar.children)) {
+          button.setAttribute("aria-selected", button.textContent === name ? "true" : "false");
+        }
+        tabBody.replaceChildren(
+          name === "Backups" ? backupsTab(db, backupsResult.backups)
+          : name === "Policy" ? policyTab(db, policy, ctx.rerender)
+          : settingsTab(db, ctx));
+      };
+      for (const name of tabNames) {
+        const button = h("button", { type: "button", role: "tab", "aria-selected": name === "Backups" ? "true" : "false" }, name);
+        button.addEventListener("click", () => renderTab(name));
+        tabBar.append(button);
+      }
+
+      const summary = h("div", { class: "panel", style: "margin-bottom:26px" },
+        h("div", { style: "display:flex;gap:22px;align-items:center;flex-wrap:wrap" },
+          mark(72, db.health),
+          h("dl", { class: "kv", style: "flex:1;min-width:260px" },
+            h("dt", {}, "Last verified"),
+            h("dd", {}, db.lastVerifiedBackupAt
+              ? `${relativeTime(db.lastVerifiedBackupAt)} · ${absoluteTime(db.lastVerifiedBackupAt)}`
+              : "not yet — no backup has passed verification"),
+            h("dt", {}, "Last backup"),
+            h("dd", {}, db.lastBackupAt ? `${relativeTime(db.lastBackupAt)} · ${absoluteTime(db.lastBackupAt)}` : "never"),
+            h("dt", {}, "Interval"), h("dd", {}, formatInterval(db.intervalMinutes)),
+            h("dt", {}, "Measured size"), h("dd", { class: "mono" }, formatBytes(db.sizeBytes)),
+            h("dt", {}, "Dump duration"), h("dd", { class: "mono" }, formatDuration(db.lastDumpDurationMs)),
+          )));
+
+      root.replaceChildren(
+        h("p", { style: "margin-bottom:16px" }, h("a", { class: "muted", href: "#/" }, "← All databases")),
+        h("div", { class: "page-head" },
+          h("div", {},
+            h("div", { style: "display:flex;gap:14px;align-items:center;flex-wrap:wrap" },
+              h("h1", { class: "page-title" }, db.name), healthBadge(db.health)),
+            h("p", { class: "page-sub" },
+              `${db.provider}${db.postgresVersion ? ` · Postgres ${db.postgresVersion}` : ""} · ${formatInterval(db.intervalMinutes)} · encrypted copies, restore-tested`)),
+          backupBtn),
+        summary, tabBar, tabBody,
+      );
+      renderTab("Backups");
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) { ctx.setMe(null); navigate("#/login"); return; }
+      if (error instanceof ApiError && error.status === 404) {
+        root.replaceChildren(emptyState("Database not found",
+          "It may have been deleted, or it belongs to another workspace.",
+          h("a", { class: "btn btn-primary", href: "#/" }, "Back to databases")));
+        return;
+      }
+      root.replaceChildren(errorState(errText(error), ctx.rerender));
+    }
+  })();
+  return root;
+}

@@ -1,0 +1,300 @@
+import { api, ApiError, type StorageTarget } from "./api.ts";
+import type { Ctx } from "./screens.ts";
+import { busyButton, emptyState, errorState, field, h, healthBadge, mark, openDialog, spinner, textInput, toast } from "./dom.ts";
+import { absoluteTime, relativeTime, shortId, titleCaseRule } from "./format.ts";
+import { navigate } from "./router.ts";
+
+function errText(error: unknown): string {
+  return error instanceof Error ? error.message : "Something went wrong. Try again.";
+}
+function guard(ctx: Ctx, error: unknown, root: HTMLElement): boolean {
+  if (error instanceof ApiError && error.status === 401) { ctx.setMe(null); navigate("#/login"); return true; }
+  root.replaceChildren(errorState(errText(error), ctx.rerender));
+  return true;
+}
+
+/* ---------------- storage ---------------- */
+
+function addByoDialog(ctx: Ctx, invoker: HTMLElement): void {
+  const name = textInput({ id: "st-name", placeholder: "my-backups-bucket", autocomplete: "off" });
+  const bucket = textInput({ id: "st-bucket", placeholder: "sintry-backups", autocomplete: "off", required: true });
+  const endpoint = textInput({ id: "st-endpoint", class: "input input-mono", placeholder: "https://s3.eu-west-1.amazonaws.com", autocomplete: "off", required: true });
+  const region = textInput({ id: "st-region", placeholder: "eu-west-1", autocomplete: "off" });
+  const accessKey = textInput({ id: "st-ak", class: "input input-mono", autocomplete: "off", required: true });
+  const secretKey = textInput({ id: "st-sk", class: "input input-mono", type: "password", autocomplete: "new-password", required: true });
+  const errorBox = h("div", {});
+  const submit = h("button", { class: "btn btn-primary", type: "submit" }, "Add bucket") as HTMLButtonElement;
+  const form = h("form", { class: "dialog-body", novalidate: true },
+    h("p", { class: "muted", style: "margin-bottom:18px" },
+      "Any S3-compatible bucket: AWS S3, Cloudflare R2, Backblaze B2, MinIO. Use write-only credentials scoped to this bucket where your provider allows it. Credentials are envelope-encrypted and never shown again."),
+    field("Name", name, "Defaults to the bucket name."),
+    h("div", { class: "form-grid" },
+      field("Bucket", bucket), field("Region", region, "Optional for some providers.")),
+    field("Endpoint", endpoint),
+    field("Access key ID", accessKey),
+    field("Secret access key", secretKey),
+    errorBox,
+    h("div", { class: "dialog-actions" }, submit),
+  );
+  const close = openDialog("Add your own bucket", form, invoker);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    errorBox.replaceChildren();
+    if (!bucket.value.trim() || !endpoint.value.trim() || !accessKey.value || !secretKey.value) {
+      errorBox.replaceChildren(h("div", { class: "notice notice-bad", role: "alert" },
+        h("p", {}, "Bucket, endpoint, and both credentials are required.")));
+      return;
+    }
+    busyButton(submit, true, "Adding…");
+    try {
+      const created = await api.createStorageTarget({
+        kind: "byo",
+        ...(name.value.trim() ? { name: name.value.trim() } : {}),
+        bucket: bucket.value.trim(),
+        endpoint: endpoint.value.trim(),
+        ...(region.value.trim() ? { region: region.value.trim() } : {}),
+        accessKeyId: accessKey.value,
+        secretAccessKey: secretKey.value,
+      });
+      secretKey.value = ""; accessKey.value = "";
+      close();
+      toast(`${created.name} added. Run the write test before a backup depends on it.`);
+      ctx.rerender();
+    } catch (error) {
+      errorBox.replaceChildren(h("div", { class: "notice notice-bad", role: "alert" }, h("p", {}, errText(error))));
+      busyButton(submit, false);
+    }
+  });
+}
+
+export function storageScreen(ctx: Ctx): HTMLElement {
+  const root = h("div", {}, spinner("Loading storage targets…"));
+  void (async () => {
+    try {
+      const { storageTargets } = await api.storageTargets();
+      const addBtn = h("button", { class: "btn btn-primary", type: "button" }, "Add your bucket");
+      addBtn.addEventListener("click", () => addByoDialog(ctx, addBtn));
+      const managedBtn = h("button", { class: "btn btn-ghost", type: "button" }, "Use Sintry-managed") as HTMLButtonElement;
+      managedBtn.addEventListener("click", async () => {
+        busyButton(managedBtn, true, "Checking…");
+        try { await api.createStorageTarget({ kind: "managed" }); toast("Sintry-managed storage is ready."); ctx.rerender(); }
+        catch (error) { toast(errText(error), "error"); busyButton(managedBtn, false); }
+      });
+
+      const cards = storageTargets.map((target: StorageTarget) => {
+        const testBtn = h("button", { class: "btn btn-ghost btn-small", type: "button" }, "Write test") as HTMLButtonElement;
+        const result = h("span", { class: "muted", role: "status" });
+        testBtn.addEventListener("click", async () => {
+          busyButton(testBtn, true, "Writing…");
+          result.textContent = "";
+          try {
+            const outcome = await api.testStorageTarget(target.id);
+            result.replaceChildren(h("span", { class: "pill pill-ok" }, "write test passed"));
+            toast(outcome.message);
+          } catch (error) {
+            result.replaceChildren(h("span", { class: "pill pill-bad" }, "write test failed"));
+            toast(errText(error), "error");
+          } finally { busyButton(testBtn, false); }
+        });
+        return h("div", { class: "panel" },
+          h("div", { style: "display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap" },
+            mark(36, target.kind === "managed" ? "healthy" : "pending"),
+            h("div", { style: "flex:1;min-width:220px" },
+              h("h3", { class: "section-title" }, target.name),
+              h("p", { class: "db-meta" },
+                target.kind === "managed"
+                  ? "Sintry-managed storage. Copies are encrypted before they land."
+                  : "Your bucket. Sintry writes encrypted objects only; you keep the keys to the bucket."),
+            ),
+            h("span", { class: "pill" }, target.kind === "managed" ? "managed" : "bring your own"),
+          ),
+          h("dl", { class: "kv", style: "margin:20px 0" },
+            h("dt", {}, "Bucket"), h("dd", { class: "mono" }, target.bucket ?? "—"),
+            h("dt", {}, "Endpoint"), h("dd", { class: "mono" }, target.endpoint ?? "—"),
+            h("dt", {}, "Region"), h("dd", { class: "mono" }, target.region ?? "—"),
+            h("dt", {}, "Target ID"), h("dd", { class: "mono" }, shortId(target.id)),
+          ),
+          h("div", { style: "display:flex;gap:12px;align-items:center;flex-wrap:wrap" }, testBtn, result),
+        );
+      });
+
+      root.replaceChildren(
+        h("div", { class: "page-head" },
+          h("div", {},
+            h("h1", { class: "page-title" }, "Storage"),
+            h("p", { class: "page-sub" }, "Encrypted copies land here. Provider-independent by design: if Sintry disappeared tomorrow, your backups in your bucket would not.")),
+          h("div", { style: "display:flex;gap:10px;flex-wrap:wrap" }, managedBtn, addBtn)),
+        storageTargets.length
+          ? h("div", { class: "grid-2" }, ...cards)
+          : emptyState("No storage target yet",
+              "Add your own S3-compatible bucket, or use Sintry-managed storage if this deployment offers it. A backup needs somewhere encrypted to land.",
+              addBtn),
+      );
+    } catch (error) { guard(ctx, error, root); }
+  })();
+  return root;
+}
+
+/* ---------------- alerts ---------------- */
+
+export function alertsScreen(ctx: Ctx): HTMLElement {
+  const root = h("div", {}, spinner("Loading alerts…"));
+  void (async () => {
+    try {
+      const { alerts } = await api.alerts();
+      const open = alerts.filter((a) => a.status === "open");
+      const resolved = alerts.filter((a) => a.status !== "open");
+      const row = (alert: typeof alerts[number]) => h("div", { class: "attention-row" },
+        mark(32, alert.status === "open" ? "failing" : "healthy"),
+        h("div", { class: "grow" },
+          h("a", { class: "row-link", href: `#/databases/${alert.databaseId}` }, alert.databaseName),
+          h("div", { class: "db-meta" }, alert.message ?? titleCaseRule(alert.rule))),
+        h("span", { class: `pill ${alert.status === "open" ? "pill-bad" : "pill-ok"}` }, alert.status),
+        h("span", { class: "mono muted", title: absoluteTime(alert.openedAt) },
+          alert.status === "open" ? `opened ${relativeTime(alert.openedAt)}` : `resolved ${relativeTime(alert.resolvedAt)}`),
+      );
+      root.replaceChildren(
+        h("div", { class: "page-head" },
+          h("div", {},
+            h("h1", { class: "page-title" }, "Alerts"),
+            h("p", { class: "page-sub" }, "Fired when a backup fails after retries, verification fails, a copy goes overdue, size drops sharply, or a connection breaks. Delivered by email and signed webhooks."))),
+        alerts.length === 0
+          ? emptyState("No alerts. Quiet is good.",
+              "When something breaks, it lands here with the rule that fired and a link to the database. Add a webhook in Settings to get alerted where your team already looks.",
+              h("a", { class: "btn btn-ghost", href: "#/settings" }, "Add a webhook"))
+          : h("div", {},
+              open.length ? h("section", { class: "section", style: "margin-top:0" },
+                h("div", { class: "section-head" }, h("h2", { class: "section-title" }, "Open"),
+                  h("span", { class: "eyebrow" }, `${open.length}`)),
+                h("div", { class: "attention attention-bad" }, ...open.map(row))) : null,
+              resolved.length ? h("section", { class: "section" },
+                h("div", { class: "section-head" }, h("h2", { class: "section-title" }, "Resolved"),
+                  h("span", { class: "eyebrow" }, `${resolved.length}`)),
+                h("div", { class: "ledger" }, ...resolved.map(row))) : null,
+            ),
+      );
+    } catch (error) { guard(ctx, error, root); }
+  })();
+  return root;
+}
+
+/* ---------------- settings: org, webhooks, audit ---------------- */
+
+export function settingsScreen(ctx: Ctx): HTMLElement {
+  const root = h("div", {}, spinner("Loading settings…"));
+  void (async () => {
+    try {
+      const [{ webhooks }, { auditEvents }] = await Promise.all([api.webhooks(), api.auditEvents(100)]);
+
+      const orgName = textInput({ id: "org-name", value: ctx.me.org.name, maxlength: 120, required: true });
+      const orgSave = h("button", { class: "btn btn-ghost", type: "submit" }, "Save") as HTMLButtonElement;
+      const orgForm = h("form", { novalidate: true },
+        field("Workspace name", orgName),
+        h("div", { style: "display:flex;justify-content:flex-end" }, orgSave));
+      orgForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        if (!orgName.value.trim()) { toast("Workspace name cannot be empty.", "error"); return; }
+        busyButton(orgSave, true, "Saving…");
+        try {
+          const org = await api.patchOrg(orgName.value.trim());
+          ctx.setMe({ ...ctx.me, org });
+          toast("Workspace renamed.");
+          ctx.rerender();
+        } catch (error) { toast(errText(error), "error"); busyButton(orgSave, false); }
+      });
+
+      const webhookUrl = textInput({ id: "wh-url", class: "input input-mono", placeholder: "https://hooks.example.com/sintry", autocomplete: "off" });
+      const webhookAdd = h("button", { class: "btn btn-primary", type: "submit" }, "Add webhook") as HTMLButtonElement;
+      const secretBox = h("div", { "aria-live": "polite" });
+      const webhookForm = h("form", { novalidate: true },
+        field("Endpoint URL", webhookUrl, "HTTPS only. Alert events are signed; verify the signature with the secret shown once below."),
+        secretBox,
+        h("div", { style: "display:flex;justify-content:flex-end" }, webhookAdd));
+      webhookForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        if (!webhookUrl.value.trim().startsWith("https://")) {
+          toast("Webhook URLs must use https.", "error"); webhookUrl.focus(); return;
+        }
+        busyButton(webhookAdd, true, "Adding…");
+        try {
+          const created = await api.createWebhook(webhookUrl.value.trim());
+          webhookUrl.value = "";
+          const copyBtn = h("button", { class: "btn btn-ghost btn-small", type: "button" }, "Copy secret");
+          copyBtn.addEventListener("click", async () => {
+            await navigator.clipboard.writeText(created.secret).catch(() => undefined);
+            toast("Secret copied. Store it in your secrets manager.");
+          });
+          secretBox.replaceChildren(h("div", { class: "notice notice-ok" },
+            h("p", { class: "notice-title" }, "Webhook added. Copy the signing secret now — it is shown once."),
+            h("div", { class: "secret-box", style: "margin-top:10px" },
+              h("code", { class: "inline" }, created.secret), copyBtn)));
+          toast("Webhook added.");
+          window.setTimeout(ctx.rerender, 4000);
+        } catch (error) { toast(errText(error), "error"); }
+        finally { busyButton(webhookAdd, false); }
+      });
+
+      const webhookRows = webhooks.map((webhook) => {
+        const del = h("button", { class: "btn btn-danger btn-small", type: "button",
+          "aria-label": `Delete webhook ${webhook.url}` }, "Delete") as HTMLButtonElement;
+        del.addEventListener("click", async () => {
+          busyButton(del, true, "Deleting…");
+          try { await api.deleteWebhook(webhook.id); toast("Webhook deleted."); ctx.rerender(); }
+          catch (error) { toast(errText(error), "error"); busyButton(del, false); }
+        });
+        return h("div", { class: "attention-row" },
+          h("div", { class: "grow" },
+            h("div", { class: "mono", style: "overflow-wrap:anywhere" }, webhook.url),
+            h("div", { class: "db-meta" }, `added ${relativeTime(webhook.createdAt)} · ${shortId(webhook.id)}`)),
+          del);
+      });
+
+      const auditRows = auditEvents.map((event) => h("tr", {},
+        h("td", { class: "cell-main" },
+          h("b", {}, titleCaseRule(event.action.replace(".", "_"))),
+          h("div", { class: "db-meta mono" },
+            `${event.targetType ?? "—"}${event.targetId ? ` · ${shortId(event.targetId)}` : ""}${event.ip ? ` · ${event.ip}` : ""}`)),
+        h("td", { class: "num", "data-label": "When", title: absoluteTime(event.createdAt) },
+          relativeTime(event.createdAt)),
+      ));
+
+      root.replaceChildren(
+        h("div", { class: "page-head" },
+          h("div", {},
+            h("h1", { class: "page-title" }, "Settings"),
+            h("p", { class: "page-sub" }, `Signed in as ${ctx.me.user.email} (${ctx.me.user.role}) · plan: ${ctx.me.org.plan}`))),
+        h("div", { class: "grid-2" },
+          h("div", { class: "panel" },
+            h("h2", { class: "section-title", style: "margin-bottom:18px" }, "Workspace"), orgForm,
+            h("dl", { class: "kv", style: "margin-top:22px" },
+              h("dt", {}, "Workspace ID"), h("dd", { class: "mono" }, ctx.me.org.id),
+              h("dt", {}, "Your role"), h("dd", {}, ctx.me.user.role),
+              h("dt", {}, "Plan"), h("dd", {}, ctx.me.org.plan))),
+          h("div", { class: "panel" },
+            h("h2", { class: "section-title", style: "margin-bottom:18px" }, "Alert webhooks"),
+            webhookForm,
+            webhooks.length
+              ? h("div", { class: "ledger", style: "margin-top:20px" }, ...webhookRows)
+              : h("p", { class: "muted", style: "margin-top:16px" }, "No webhooks yet. Alerts still arrive by email.")),
+        ),
+        h("section", { class: "section", "aria-label": "Audit log" },
+          h("div", { class: "section-head" },
+            h("h2", { class: "section-title" }, "Audit log"),
+            h("span", { class: "eyebrow" }, "connects, downloads, restores")),
+          auditEvents.length
+            ? h("div", { class: "ledger" },
+                h("table", {},
+                  h("caption", { class: "sr-only" }, "Audit events, newest first"),
+                  h("thead", {}, h("tr", {},
+                    h("th", { scope: "col" }, "Event"),
+                    h("th", { scope: "col", class: "num" }, "When"))),
+                  h("tbody", {}, ...auditRows)))
+            : emptyState("Nothing audited yet",
+                "Connecting a database, downloading a backup, and requesting a restore all land here.")),
+      );
+    } catch (error) { guard(ctx, error, root); }
+  })();
+  return root;
+}
+
+export { healthBadge };

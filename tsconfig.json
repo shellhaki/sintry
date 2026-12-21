@@ -21,6 +21,8 @@
   },
   "include": [
     "src",
-    "test"
+    "test",
+    "ui",
+    "scripts"
   ]
 }

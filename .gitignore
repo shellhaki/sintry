@@ -28,3 +28,8 @@ brand/png/
 
 # hstack working files
 .hstack/work/
+
+# Generated dashboard assets (bun run build:ui; sources in ui/)
+public/app.js
+public/index.html
+public/styles.css
