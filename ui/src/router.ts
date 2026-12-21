@@ -1,5 +1,5 @@
 export type Route =
-  | { name: "overview" } | { name: "login" } | { name: "landing" } | { name: "connect" }
+  | { name: "overview" } | { name: "databases" } | { name: "login" } | { name: "landing" } | { name: "connect" }
   | { name: "database"; id: string } | { name: "storage" }
   | { name: "alerts" } | { name: "settings" } | { name: "not-found" };
 
@@ -8,6 +8,7 @@ export function parseRoute(hash: string): Route {
   if (path === "/") return { name: "overview" };
   if (path === "/login") return { name: "login" };
   if (path === "/welcome") return { name: "landing" };
+  if (path === "/databases") return { name: "databases" };
   if (path === "/connect") return { name: "connect" };
   if (path === "/storage") return { name: "storage" };
   if (path === "/alerts") return { name: "alerts" };

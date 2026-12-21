@@ -2,7 +2,7 @@ import { api, type Me } from "./api.ts";
 import { emptyState, h, icon, mark, spinner, toast } from "./dom.ts";
 import { filterPalette } from "./palette.ts";
 import { databaseScreen } from "./detail.ts";
-import { connectScreen, loginScreen, overviewScreen, type Ctx } from "./screens.ts";
+import { connectScreen, databasesScreen, loginScreen, overviewScreen, type Ctx } from "./screens.ts";
 import { alertsScreen, settingsScreen, storageScreen } from "./settings.ts";
 import { landingScreen } from "./landing.ts";
 import { navigate, parseRoute, resolveRoute, type Route } from "./router.ts";
@@ -24,7 +24,8 @@ const ctx: Ctx = {
 };
 
 const NAV: Array<{ path: string; label: string; icon: "home" | "database" | "storage" | "bell" | "settings"; routes: Route["name"][] }> = [
-  { path: "#/", label: "Databases", icon: "home", routes: ["overview", "database", "connect"] },
+  { path: "#/", label: "Overview", icon: "home", routes: ["overview"] },
+  { path: "#/databases", label: "Databases", icon: "database", routes: ["databases", "database", "connect"] },
   { path: "#/storage", label: "Storage", icon: "storage", routes: ["storage"] },
   { path: "#/alerts", label: "Alerts", icon: "bell", routes: ["alerts"] },
   { path: "#/settings", label: "Settings", icon: "settings", routes: ["settings"] },
@@ -175,7 +176,7 @@ function shell(route: Route, content: HTMLElement): HTMLElement {
     h("span", { class: "kbd-row" }, h("kbd", { class: "kbd" }, "⌘K")));
   searchBtn.addEventListener("click", openPalette);
   const topbar = h("header", { class: "topbar" },
-    h("a", { class: "top-logo", href: "#/", "aria-label": "Sintry — databases" }, mark(24)),
+    h("a", { class: "top-logo", href: "#/", "aria-label": "Sintry — overview" }, mark(24)),
     h("span", { class: "crumb-sep", "aria-hidden": "true" }, "/"),
     h("a", { class: "org-switch", href: "#/settings", title: "Workspace settings" },
       h("span", { class: "org-avatar", "aria-hidden": "true" }, orgInitial),
@@ -191,21 +192,17 @@ function shell(route: Route, content: HTMLElement): HTMLElement {
     ),
   );
 
-  // Secondary sidebar only inside a database / settings (Studio project view);
-  // org-level pages (Databases, Storage, Alerts) run full width like Projects.
-  const showSide = route.name !== "overview";
-  const side = showSide ? secondarySidebar(route) : null;
+  const side = secondarySidebar(route);
 
   const main = h("main", { class: "main", id: "main" }, content);
   const mobileNav = h("nav", { class: "mobile-nav", "aria-label": "Primary" },
     ...NAV.map((item) => h("a", {
       class: "mobile-item", href: item.path,
       ...(item.routes.includes(route.name) ? { "aria-current": "page" } : {}),
-    }, icon(item.icon, 19), h("span", {}, item.label))),
-    h("a", { class: "mobile-item mobile-connect", href: "#/connect" }, icon("plus", 19), h("span", {}, "Connect")));
+    }, icon(item.icon, 19), h("span", {}, item.label))));
   return h("div", { class: "shell" }, topbar,
     h("div", { class: "shell-body" }, rail,
-      ...(side ? [side] : []),
+      side,
       h("div", { class: "shell-main" }, main)),
     mobileNav, noticeCard());
 }
@@ -225,7 +222,43 @@ function noticeCard(): HTMLElement {
   return card;
 }
 
+const NAV_GROUPS_KEY = "sintry-nav-groups";
+
+function navGroupState(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(NAV_GROUPS_KEY);
+    if (raw) return JSON.parse(raw) as Record<string, boolean>;
+  } catch { /* private mode */ }
+  return {};
+}
+
+/** Collapsible nav groups (v12): Watch / Respond / Workspace + your
+ *  databases. Open state persists; aria-expanded tracks every toggle. */
 function secondarySidebar(route: Route): HTMLElement {
+  const state = navGroupState();
+  const item = (path: string, label: string, ic: "home" | "database" | "storage" | "bell" | "settings" | "users" | "book", active: boolean) =>
+    h("a", { class: "side-item", href: path, ...(active ? { "aria-current": "page" } : {}) },
+      icon(ic, 16), h("span", {}, label));
+  const group = (key: string, label: string, children: HTMLElement[]) => {
+    const open = state[key] !== false;
+    const body = h("div", { class: "side-group-body", id: `side-group-${key}` }, ...children);
+    body.hidden = !open;
+    const toggle = h("button", { class: "side-group-toggle", type: "button",
+      "aria-expanded": String(open), "aria-controls": `side-group-${key}` },
+      h("span", {}, label), icon("chevron", 14)) as HTMLButtonElement;
+    toggle.classList.toggle("side-group-open", open);
+    toggle.addEventListener("click", () => {
+      const next = body.hidden;
+      body.hidden = !next;
+      toggle.setAttribute("aria-expanded", String(next));
+      toggle.classList.toggle("side-group-open", next);
+      state[key] = next;
+      try { localStorage.setItem(NAV_GROUPS_KEY, JSON.stringify(state)); } catch { /* ignore */ }
+    });
+    return h("div", { class: "side-group" }, toggle, body);
+  };
+
+  // Your databases: searchable, health-dotted, collapsible like the rest.
   const list = h("div", { class: "side-list" }, h("p", { class: "side-empty" }, "Loading…"));
   const search = h("input", { class: "input side-search", type: "search",
     placeholder: "Search databases", "aria-label": "Search databases" }) as HTMLInputElement;
@@ -248,37 +281,27 @@ function secondarySidebar(route: Route): HTMLElement {
     databases = dbs; draw();
   }).catch(() => { list.replaceChildren(h("p", { class: "side-empty" }, "Could not load.")); });
 
-  const orgNav = (active: string) => h("nav", { class: "side-nav", "aria-label": "Workspace" },
-    ...([
-      ["#/", "Databases", "home"], ["#/settings", "Members", "users"],
-      ["#/storage", "Storage", "storage"], ["#/alerts", "Alerts", "bell"],
-      ["#/", "Usage", "clock"], ["#/settings", "Workspace Settings", "settings"],
-    ] as const).map(([path, label, ic]) => h("a", {
-      class: "side-item", href: path,
-      ...(label === active ? { "aria-current": "page" } : {}),
-    }, icon(ic, 16), h("span", {}, label))));
-  const sections = route.name === "database" || route.name === "connect"
-    ? h("div", {},
-        h("div", { class: "side-head" },
-          h("span", { class: "side-title" }, "Databases"),
-          h("a", { class: "icon-btn", href: "#/connect", "aria-label": "Connect database" }, icon("plus", 16))),
-        search, list,
-        h("div", { class: "side-divider" }),
-        orgNav(route.name === "connect" ? "Databases" : ""))
-    : route.name === "settings"
-      ? h("nav", { class: "side-nav", "aria-label": "Account settings" },
-          h("a", { class: "side-back", href: "#/" }, icon("chevron", 14), h("span", {}, "Back to dashboard")),
-          h("p", { class: "side-section" }, "ACCOUNT SETTINGS"),
-          h("a", { class: "side-item", href: "#/settings", "aria-current": "page" }, h("span", {}, "Preferences")),
-          h("a", { class: "side-item", href: "#/settings" }, h("span", {}, "Members")),
-          h("a", { class: "side-item", href: "#/settings" }, h("span", {}, "Security")),
-          h("a", { class: "side-item", href: "#/settings" }, h("span", {}, "API tokens")),
-          h("p", { class: "side-section" }, "LOGS"),
-          h("a", { class: "side-item", href: "#/settings" }, h("span", {}, "Audit Logs")),
-          h("div", { class: "side-divider" }),
-          orgNav("Workspace Settings"))
-      : orgNav(route.name === "storage" ? "Storage" : "Alerts");
-  return h("aside", { class: "sidebar" }, sections);
+  return h("aside", { class: "sidebar", "aria-label": "Workspace navigation" },
+    h("a", { class: "btn btn-primary side-connect", href: "#/connect",
+      ...(route.name === "connect" ? { "aria-current": "page" } : {}) },
+      icon("plus", 15), "Connect database"),
+    group("watch", "Watch", [
+      item("#/", "Overview", "home", route.name === "overview"),
+      item("#/databases", "Databases", "database",
+        route.name === "databases" || route.name === "database" || route.name === "connect"),
+      item("#/storage", "Storage", "storage", route.name === "storage"),
+    ]),
+    group("respond", "Respond", [
+      item("#/alerts", "Alerts", "bell", route.name === "alerts"),
+    ]),
+    group("workspace", "Workspace", [
+      item("#/settings", "Settings", "settings", route.name === "settings"),
+      item("#/settings", "Members", "users", false),
+      item("#/settings", "Audit log", "book", false),
+      item("#/welcome", "Landing page", "home", false),
+    ]),
+    group("databases", "Your databases", [search, list]),
+  );
 }
 
 function render(): void {
@@ -308,6 +331,7 @@ function render(): void {
 
   const content =
     route.name === "overview" ? overviewScreen(ctx)
+    : route.name === "databases" ? databasesScreen(ctx)
     : route.name === "connect" ? connectScreen(ctx)
     : route.name === "database" ? databaseScreen(ctx, route.id)
     : route.name === "storage" ? storageScreen(ctx)
@@ -315,7 +339,7 @@ function render(): void {
     : route.name === "settings" ? settingsScreen(ctx)
     : emptyState("This page is not being watched",
         "The route does not exist. Your databases, however, are still exactly where you left them.",
-        h("a", { class: "btn btn-primary", href: "#/" }, "Back to databases"));
+        h("a", { class: "btn btn-primary", href: "#/" }, "Back to overview"));
 
   root!.replaceChildren(shell(route, content));
   window.scrollTo({ top: 0 });

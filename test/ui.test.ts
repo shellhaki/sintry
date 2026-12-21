@@ -55,13 +55,14 @@ describe("parseRoute", () => {
     expect(parseRoute("")).toEqual({ name: "overview" });
     expect(parseRoute("#/login")).toEqual({ name: "login" });
     expect(parseRoute("#/welcome")).toEqual({ name: "landing" });
+    expect(parseRoute("#/databases")).toEqual({ name: "databases" });
     expect(parseRoute("#/connect")).toEqual({ name: "connect" });
     expect(parseRoute("#/databases/abc-123")).toEqual({ name: "database", id: "abc-123" });
     expect(parseRoute("#/storage")).toEqual({ name: "storage" });
     expect(parseRoute("#/alerts")).toEqual({ name: "alerts" });
     expect(parseRoute("#/settings")).toEqual({ name: "settings" });
     expect(parseRoute("#/nope")).toEqual({ name: "not-found" });
-    expect(parseRoute("#/databases/")).toEqual({ name: "not-found" });
+    expect(parseRoute("#/databases/")).toEqual({ name: "databases" });
   });
 });
 describe("resolveRoute (landing stays reachable)", () => {
@@ -88,8 +89,10 @@ describe("apiErrorMessage", () => {
 import { filterPalette } from "../ui/src/palette.ts";
 describe("filterPalette", () => {
   test("empty query lists all destinations", () => {
-    expect(filterPalette("").length).toBe(5);
-    expect(filterPalette("  ").length).toBe(5);
+    expect(filterPalette("").length).toBe(6);
+    expect(filterPalette("  ").length).toBe(6);
+    expect(filterPalette("overview").map((i) => i.path)).toEqual(["#/"]);
+    expect(filterPalette("databases").map((i) => i.path)).toContain("#/databases");
   });
   test("matches label and hint case-insensitively", () => {
     expect(filterPalette("STOR").map((i) => i.path)).toEqual(["#/storage"]);
@@ -156,5 +159,33 @@ describe("api cache (snappy routes)", () => {
     expect(cache.getStale("dbs")).toEqual([1]);
     cache.invalidate("dbs");
     expect(cache.getStale("dbs")).toBeUndefined();
+  });
+});
+
+import { computeOverview } from "../ui/src/overview.ts";
+describe("computeOverview (v12 metrics)", () => {
+  const db = (health: string, extra: object = {}) => ({
+    id: health, name: health, provider: "neon", postgresVersion: "16", intervalMinutes: 60,
+    status: "watching", storageTargetId: null, health, lastBackupAt: null,
+    lastSuccessfulBackupAt: null, lastVerifiedBackupAt: null, lastDumpDurationMs: null,
+    sizeBytes: null, ...extra,
+  }) as never;
+  test("counts, storage, last proof, attention order", () => {
+    const o = computeOverview([
+      db("healthy", { sizeBytes: 100, lastVerifiedBackupAt: "2026-12-21T10:00:00Z" }),
+      db("failing", { sizeBytes: 50 }),
+      db("degraded", { lastVerifiedBackupAt: "2026-12-21T12:00:00Z" }),
+      db("paused"),
+    ], [{ status: "open" }, { status: "resolved" }, { status: "open" }] as never);
+    expect(o.total).toBe(4); expect(o.verified).toBe(1); expect(o.failing).toBe(1);
+    expect(o.attention).toBe(2); expect(o.openAlerts).toBe(2);
+    expect(o.storageBytes).toBe(150);
+    expect(o.lastProofAt).toBe("2026-12-21T12:00:00Z");
+    expect(o.needsAttention.map((d: {health:string}) => d.health)).toEqual(["failing", "degraded"]);
+    expect(o.byHealth).toEqual({ healthy: 1, degraded: 1, failing: 1, pending: 0, paused: 1 });
+  });
+  test("empty is honest zeroes", () => {
+    const o = computeOverview([], []);
+    expect(o).toMatchObject({ total: 0, verified: 0, storageBytes: 0, lastProofAt: null, openAlerts: 0 });
   });
 });

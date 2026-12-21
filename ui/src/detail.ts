@@ -292,7 +292,7 @@ function settingsTab(db: Database, ctx: Ctx): HTMLElement {
         const result = await api.deleteDatabase(db.id);
         close();
         toast(result.message ?? "Database deleted.");
-        navigate("#/");
+        navigate("#/databases");
       } catch (error) { toast(errText(error), "error"); busyButton(confirmBtn, false); }
     });
   });
@@ -365,7 +365,7 @@ export function databaseScreen(ctx: Ctx, id: string): HTMLElement {
       );
 
       root.replaceChildren(
-        h("p", { style: "margin-bottom:16px" }, h("a", { class: "muted", href: "#/" }, "← All databases")),
+        h("p", { style: "margin-bottom:16px" }, h("a", { class: "muted", href: "#/databases" }, "← All databases")),
         h("div", { class: "page-head" },
           h("div", {},
             h("div", { style: "display:flex;gap:14px;align-items:center;flex-wrap:wrap" },
@@ -384,7 +384,7 @@ export function databaseScreen(ctx: Ctx, id: string): HTMLElement {
       if (error instanceof ApiError && error.status === 404) {
         root.replaceChildren(emptyState("Database not found",
           "It may have been deleted, or it belongs to another workspace.",
-          h("a", { class: "btn btn-primary", href: "#/" }, "Back to databases")));
+          h("a", { class: "btn btn-primary", href: "#/databases" }, "Back to databases")));
         return;
       }
       root.replaceChildren(errorState(errText(error), ctx.rerender));

@@ -1,7 +1,8 @@
 export interface PaletteItem { label: string; hint: string; path: string }
 
 export const PALETTE_ITEMS: PaletteItem[] = [
-  { label: "Databases", hint: "Overview and health", path: "#/" },
+  { label: "Overview", hint: "Metrics, proof and what needs attention", path: "#/" },
+  { label: "Databases", hint: "Every watched database and its health", path: "#/databases" },
   { label: "Connect database", hint: "Neon, Supabase or generic Postgres", path: "#/connect" },
   { label: "Storage", hint: "Managed and bring-your-own buckets", path: "#/storage" },
   { label: "Alerts", hint: "Failures and verification problems", path: "#/alerts" },

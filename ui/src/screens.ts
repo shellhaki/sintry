@@ -1,6 +1,7 @@
-import { api, ApiError, type Database, type Me, type StorageTarget, type TestConnectionResult } from "./api.ts";
+import { api, ApiError, type Alert, type AuditEvent, type Backup, type Database, type Me, type StorageTarget, type TestConnectionResult } from "./api.ts";
 import { announce, busyButton, emptyState, errorState, field, h, healthBadge, icon, mark, textInput, toast } from "./dom.ts";
-import { absoluteTime, formatBytes, formatDuration, formatInterval, relativeTime } from "./format.ts";
+import { absoluteTime, formatBytes, formatDuration, formatInterval, healthLabel, relativeTime, titleCaseRule, type HealthState } from "./format.ts";
+import { computeOverview } from "./overview.ts";
 import { navigate } from "./router.ts";
 import { apiCache, swr } from "./cache.ts";
 
@@ -205,7 +206,7 @@ export function loginScreen(ctx: { setMe: (me: Me) => void }): HTMLElement {
   );
 }
 
-/* ---------------- overview ---------------- */
+/* ---------------- databases list ---------------- */
 
 function verdict(databases: Database[]): HTMLElement {
   if (databases.length === 0) {
@@ -279,7 +280,7 @@ function attentionQueue(databases: Database[], rerender: () => void): HTMLElemen
     h("div", { class: `attention${anyFailing ? " attention-bad" : ""}` }, ...rows));
 }
 
-export function overviewScreen(ctx: Ctx): HTMLElement {
+export function databasesScreen(ctx: Ctx): HTMLElement {
   const root = h("div", {});
   const skeleton = h("div", { class: "skeleton", "aria-busy": "true", "aria-label": "Loading databases" },
     h("div", { class: "skeleton-row" }), h("div", { class: "skeleton-row" }));
@@ -448,6 +449,213 @@ export function overviewScreen(ctx: Ctx): HTMLElement {
   return root;
 }
 
+/* ---------------- overview metrics (v12 first view) ---------------- */
+
+const HEALTH_COLORS: Record<HealthState, string> = {
+  healthy: "#3ecf8e", degraded: "#fbbf24", failing: "#ef4444",
+  pending: "#8f8f8f", paused: "#525252",
+};
+
+function donut(byHealth: Record<HealthState, number>, total: number): HTMLElement {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 120 120");
+  svg.setAttribute("class", "ov-donut");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label",
+    (Object.keys(byHealth) as HealthState[])
+      .map((k) => `${healthLabel(k)}: ${byHealth[k]}`).join(", "));
+  const C = 2 * Math.PI * 48;
+  let offset = 0;
+  const track = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+  track.setAttribute("cx", "60"); track.setAttribute("cy", "60"); track.setAttribute("r", "48");
+  track.setAttribute("fill", "none"); track.setAttribute("stroke", "rgba(255,255,255,.07)");
+  track.setAttribute("stroke-width", "13");
+  svg.append(track);
+  if (total > 0) {
+    for (const key of Object.keys(byHealth) as HealthState[]) {
+      const n = byHealth[key];
+      if (!n) continue;
+      const seg = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+      const len = (n / total) * C;
+      seg.setAttribute("cx", "60"); seg.setAttribute("cy", "60"); seg.setAttribute("r", "48");
+      seg.setAttribute("fill", "none"); seg.setAttribute("stroke", HEALTH_COLORS[key]);
+      seg.setAttribute("stroke-width", "13");
+      seg.setAttribute("stroke-dasharray", `${Math.max(len - 2, 1)} ${C - len + 2}`);
+      seg.setAttribute("stroke-dashoffset", String(-offset));
+      seg.setAttribute("transform", "rotate(-90 60 60)");
+      svg.append(seg);
+      offset += len;
+    }
+  }
+  const wrap = h("div", { class: "ov-donut-wrap" }, svg,
+    h("div", { class: "ov-donut-center", "aria-hidden": "true" },
+      h("b", {}, total ? `${byHealth.healthy}/${total}` : "0"),
+      h("span", {}, "verified")));
+  return wrap;
+}
+
+export function overviewScreen(ctx: Ctx): HTMLElement {
+  const root = h("div", { class: "ov" });
+  root.append(
+    h("div", { class: "page-head ov-head" },
+      h("div", {},
+        h("h1", { class: "page-title page-title-lg" }, "Overview"),
+        h("p", { class: "page-sub" },
+          "Proof first: what is verified, what is failing, and when the last restore actually passed.")),
+      h("a", { class: "btn btn-primary", href: "#/connect" }, icon("plus", 15), "Connect database")),
+    h("div", { class: "skeleton", "aria-busy": "true", "aria-label": "Loading overview" },
+      h("div", { class: "skeleton-row" }), h("div", { class: "skeleton-row" })),
+  );
+
+  let databases: Database[] = [];
+  let alerts: Alert[] = [];
+  let audit: AuditEvent[] = [];
+  let targets: StorageTarget[] = [];
+  let recent: Array<Backup & { dbName: string }> = [];
+  let loaded = false;
+
+  const stat = (label: string, value: string, sub: string, tone = "") =>
+    h("article", { class: `stat-card ov-stat ${tone}` },
+      h("p", { class: "stat-label" }, label),
+      h("p", { class: "stat-value" }, value),
+      h("p", { class: "stat-sub" }, sub));
+
+  const render = () => {
+    if (!loaded) return;
+    const m = computeOverview(databases, alerts);
+    if (m.total === 0) {
+      root.replaceChildren(
+        h("div", { class: "page-head ov-head" },
+          h("div", {},
+            h("h1", { class: "page-title page-title-lg" }, "Overview"),
+            h("p", { class: "page-sub" }, "Nothing is being watched yet."))),
+        emptyState("Connect your first database",
+          "Paste a connection string from Neon, Supabase, or any Postgres host. Sintry takes a backup immediately and restore-tests it before anything counts as verified.",
+          h("a", { class: "btn btn-primary", href: "#/connect" }, "Connect database")));
+      return;
+    }
+    const maxSize = Math.max(1, ...databases.map((d) => d.sizeBytes ?? 0));
+    const sizeBars = [...databases]
+      .sort((a, b) => (b.sizeBytes ?? 0) - (a.sizeBytes ?? 0)).slice(0, 6)
+      .map((db) => h("div", { class: "ov-bar-row" },
+        h("a", { class: "ov-bar-name", href: `#/databases/${db.id}` }, db.name),
+        h("span", { class: "ov-bar-track", "aria-hidden": "true" },
+          h("i", { style: `width:${Math.max(3, ((db.sizeBytes ?? 0) / maxSize) * 100)}%;background:${HEALTH_COLORS[db.health]}` })),
+        h("span", { class: "mono ov-bar-val" }, formatBytes(db.sizeBytes))));
+    const legend = (Object.keys(m.byHealth) as HealthState[])
+      .filter((k) => m.byHealth[k] > 0)
+      .map((k) => h("li", {},
+        h("span", { class: "ov-legend-dot", style: `background:${HEALTH_COLORS[k]}`, "aria-hidden": "true" }),
+        h("span", { class: "grow" }, healthLabel(k)),
+        h("span", { class: "mono" }, String(m.byHealth[k]))));
+    const attention = m.needsAttention.length
+      ? m.needsAttention.map((db) => h("div", { class: "ov-row" },
+          mark(30, db.health),
+          h("div", { class: "grow" },
+            h("a", { class: "row-link", href: `#/databases/${db.id}` }, db.name),
+            h("div", { class: "db-meta" },
+              db.health === "failing"
+                ? "Last backup or verification failed — open it for the plain-words error."
+                : "Latest copy is not freshly verified.")),
+          healthBadge(db.health)))
+      : [h("p", { class: "ov-clear" }, icon("shield", 16),
+          " Nothing needs attention. Every watched database has a fresh, restore-tested copy.")];
+    const backupRows = recent.length
+      ? recent.slice(0, 6).map((b) => h("div", { class: "ov-row" },
+          h("span", { class: `health-dot health-dot-${b.status === "verified" || b.status === "succeeded" ? "healthy" : b.status === "failed" ? "failing" : "pending"}`, "aria-hidden": "true" }),
+          h("div", { class: "grow" },
+            h("a", { class: "row-link", href: `#/databases/${b.databaseId}` }, b.dbName),
+            h("div", { class: "db-meta" },
+              `${b.status} · ${relativeTime(b.finishedAt ?? b.startedAt)}`)),
+          h("span", { class: "mono ov-bar-val" }, formatBytes(b.sizeBytes))))
+      : [h("p", { class: "ov-clear" }, "No backups recorded yet — the first one starts on connect.")];
+    const activity = audit.length
+      ? audit.slice(0, 6).map((e) => h("div", { class: "ov-row" },
+          h("div", { class: "grow" },
+            h("span", { class: "ov-activity-action" },
+              titleCaseRule(e.action.replaceAll(".", "_"))),
+            h("div", { class: "db-meta" }, absoluteTime(e.createdAt))),
+          h("span", { class: "mono ov-bar-val" }, relativeTime(e.createdAt))))
+      : [h("p", { class: "ov-clear" }, "No activity yet.")];
+    const panel = (title: string, href: string, linkLabel: string, ...body: HTMLElement[]) =>
+      h("section", { class: "panel ov-panel", "aria-label": title },
+        h("div", { class: "ov-panel-head" },
+          h("h2", { class: "section-title" }, title),
+          h("a", { class: "ov-panel-link", href }, linkLabel, icon("chevron", 13))),
+        ...body);
+
+    root.replaceChildren(
+      h("div", { class: "page-head ov-head" },
+        h("div", {},
+          h("h1", { class: "page-title page-title-lg" }, "Overview"),
+          verdict(databases)),
+        h("a", { class: "btn btn-primary", href: "#/connect" }, icon("plus", 15), "Connect database")),
+      h("div", { class: "ov-stats" },
+        stat("Verified", `${m.verified} / ${m.total}`,
+          m.verified === m.total ? "Every database restore-tested" : "Restore-tested and fresh",
+          m.verified === m.total ? "ov-stat-ok" : ""),
+        stat("Failing", String(m.failing),
+          m.failing ? "Needs you now" : "Nothing failing",
+          m.failing ? "ov-stat-bad" : ""),
+        stat("Last proof", m.lastProofAt ? relativeTime(m.lastProofAt) : "never",
+          m.lastProofAt ? absoluteTime(m.lastProofAt) : "No verification has passed yet"),
+        stat("Backup storage", formatBytes(m.storageBytes),
+          targets.length ? `${targets.length} storage target${targets.length === 1 ? "" : "s"}` : "Latest copy per database"),
+        stat("Databases watched", String(m.total),
+          `${databases.filter((d) => d.status !== "paused").length} active · ${m.byHealth.paused} paused`),
+        stat("Open alerts", String(m.openAlerts),
+          m.openAlerts ? "Unresolved right now" : "All clear",
+          m.openAlerts ? "ov-stat-warn" : "")),
+      h("div", { class: "ov-grid" },
+        panel("Health breakdown", "#/databases", "All databases",
+          h("div", { class: "ov-health" }, donut(m.byHealth, m.total),
+            h("ul", { class: "ov-legend" }, ...legend))),
+        panel("Needs attention", "#/alerts", "Alerts", ...attention),
+        panel("Largest latest copies", "#/storage", "Storage", ...sizeBars),
+        panel("Recent backups", "#/databases", "Databases", ...backupRows),
+        panel("Recent activity", "#/settings", "Audit log", ...activity),
+        panel("Storage", "#/storage", "Manage",
+          ...(targets.length
+            ? targets.slice(0, 4).map((t) => h("div", { class: "ov-row" },
+                icon("storage", 16),
+                h("div", { class: "grow" },
+                  h("span", { class: "ov-activity-action" }, t.name),
+                  h("div", { class: "db-meta" },
+                    t.kind === "managed" ? "Sintry-managed" : (t.bucket ?? "Your bucket")))))
+            : [h("p", { class: "ov-clear" }, "No storage target yet — add your own bucket under Storage.")])),
+      ),
+    );
+  };
+
+  const fail = (error: unknown) => {
+    if (error instanceof ApiError && error.status === 401) {
+      ctx.setMe(null); navigate("#/login"); return;
+    }
+    if (!loaded) root.replaceChildren(errorState(errText(error), ctx.rerender));
+  };
+
+  void swr("databases", () => api.databases().then((r) => r.databases), (dbs) => {
+    databases = dbs; loaded = true; render();
+    // Recent backups: bounded fan-out over the first databases.
+    void Promise.allSettled(dbs.slice(0, 6).map((db) =>
+      api.backups(db.id).then((r) => r.backups.map((b) => ({ ...b, dbName: db.name })))))
+      .then((results) => {
+        recent = results
+          .flatMap((r) => (r.status === "fulfilled" ? r.value : []))
+          .sort((a, b) => String(b.finishedAt ?? b.startedAt ?? "")
+            .localeCompare(String(a.finishedAt ?? a.startedAt ?? "")));
+        render();
+      });
+  }).catch(fail);
+  void swr("alerts", () => api.alerts().then((r) => r.alerts),
+    (rows) => { alerts = rows; render(); }).catch(() => { /* stat stays 0 */ });
+  void swr("audit", () => api.auditEvents(12).then((r) => r.auditEvents),
+    (rows) => { audit = rows; render(); }).catch(() => { /* panel stays empty */ });
+  void swr("storage-targets", () => api.storageTargets().then((r) => r.storageTargets),
+    (rows) => { targets = rows; render(); }).catch(() => { /* panel stays empty */ });
+  return root;
+}
+
 /* ---------------- connect ---------------- */
 
 const PROVIDER_HINTS: Record<string, { title: string; body: string; sql: string }> = {
@@ -557,7 +765,7 @@ export function connectScreen(ctx: Ctx): HTMLElement {
     field("Storage", storage, "Where encrypted copies land. Managed storage or your own bucket."),
     errorBox,
     h("div", { style: "display:flex;gap:10px;justify-content:flex-end;margin-top:8px" },
-      h("a", { class: "btn btn-ghost", href: "#/" }, "Cancel"), submitBtn),
+      h("a", { class: "btn btn-ghost", href: "#/databases" }, "Cancel"), submitBtn),
   );
 
   form.addEventListener("submit", async (event) => {

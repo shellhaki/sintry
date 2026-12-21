@@ -85,3 +85,18 @@ The mark's motion verb is **orbit and settle**: the rings rotate at slightly dif
 passing each other, then settle into alignment around the center point — a backup completing and
 verifying. A pulse from the center point means a verification just passed. Motion is a second life
 for the mark; the static frame stands on its own at every size, down to 16 px.
+
+## Surfaces (v12)
+
+Landing replicates supabase.com's structure/style slot-for-slot (measured
+2026-12-21): light `#fdfdfd` canvas, white hairline cards (r16), bright
+green `#3ecf8e` primary with dark text, `#0e7e4e` green text on light,
+Inter 450/15px, 1280 container, 56px sticky nav, 46px two-tone hero,
+7-card bento, logo band, tabbed dashboard showcase, provider code window,
+examples, honest use-case accordion (no fabricated testimonials),
+principles wall, open-source dot-matrix eye, final CTA, rich footer with
+security strip. Generated hero/vault imagery removed; mark recolored
+`#3ecf8e`. Dashboard stays dark Studio but restructures: Overview metrics
+is the first view (`#/`), Databases moves to `#/databases`, secondary
+sidebar groups (Watch / Respond / Workspace / Your databases) collapse
+with persisted state. (Supersedes v10 landing / v11 nav order.)
