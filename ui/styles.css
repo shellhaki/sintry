@@ -1403,3 +1403,26 @@ body{background:var(--bg);font-size:14px}
   .toolbar-right{margin-left:0}
   .avatar-menu{width:min(320px,calc(100vw - 24px))}
 }
+/* v11 iteration 2 — source-measured Studio values + toolbar fix */
+.topbar{height:48px}
+.rail{width:48px;top:48px;height:calc(100vh - 48px);padding:8px 0}
+.rail-item{width:32px;height:32px;border-radius:8px}
+.sidebar{width:256px;top:48px;height:calc(100vh - 48px)}
+select.toolbar-select{width:auto;flex:none}
+.toolbar-search-wrap{height:34px}
+.input,select.input,textarea.input{min-height:34px;border-radius:8px}
+.btn{min-height:34px;border-radius:8px}
+.btn-small{min-height:26px;font-size:12px;padding:3px 10px}
+.tabs button[aria-selected="true"]{border-bottom-color:var(--text)}
+.toast{top:60px;bottom:auto;right:16px;transform:translateY(-10px)}
+.toast-in{transform:translateY(0)}
+.dialog::backdrop{background:rgba(0,0,0,.4);backdrop-filter:blur(4px)}
+.health,.pill{font-size:9px;letter-spacing:.07em;padding:3px 6px}
+@media (max-width:860px){
+  select.toolbar-select{flex:1 1 140px}
+  .plan-badge,.top-actions .icon-btn{display:none}
+  .org-name{max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .topbar{padding:0 12px;gap:8px}
+  .top-actions{gap:8px}
+  .toast{right:12px;left:12px;max-width:none}
+}
