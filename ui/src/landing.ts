@@ -1,41 +1,21 @@
 import { h, healthBadge, icon, mark } from "./dom.ts";
 
 /**
- * Public landing page (v7). Raycast-grade composition with a moving
- * Matcha Mesh gradient hero (Haki's reference palette, 12s seamless
- * loop), Sintry's own name, mark and copy throughout.
+ * Public landing page (v8). Neon design system replicated element by
+ * element at Haki's direction (dark green canvas, type scale, nav,
+ * hero, numbered sections, hairline cards, footer), with Sintry's own
+ * name, mark, copy and product visuals in each equivalent slot.
+ * No Neon text, logo or images.
  */
 
 function scrollToId(id: string): () => void {
   return () => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
-function navLink(label: string, target: string): HTMLElement {
-  const link = h("button", { class: "lp-nav-link", type: "button" }, label);
+function navLink(label: string, target: string, className = "lp-nav-link"): HTMLElement {
+  const link = h("button", { class: className, type: "button" }, label);
   link.addEventListener("click", scrollToId(target));
   return link;
-}
-
-/**
- * Matcha Mesh: animated gradient-mesh atmosphere (Haki's reference,
- * 12s seamless loop). Layered blurred radial blobs in the five matcha
- * colors drifting on transform-only keyframes; paused offscreen via
- * IntersectionObserver; static under prefers-reduced-motion (CSS).
- */
-function matchaMesh(className: string): HTMLElement {
-  const mesh = h("div", { class: `mesh ${className}`, "aria-hidden": "true" });
-  for (let i = 0; i < 6; i += 1) {
-    mesh.append(h("span", { class: `mesh-blob mesh-blob-${i}` }));
-  }
-  if (typeof IntersectionObserver !== "undefined") {
-    const observer = new IntersectionObserver((entries) => {
-      for (const entry of entries) {
-        mesh.classList.toggle("mesh-paused", !entry.isIntersecting);
-      }
-    }, { rootMargin: "120px" });
-    observer.observe(mesh);
-  }
-  return mesh;
 }
 
 /** Live mini-render of the real dashboard inside a floating window frame. */
@@ -104,6 +84,14 @@ function monoLines(lines: string[]): HTMLElement {
     ...lines.map((line) => h("span", {}, line)));
 }
 
+function announceBar(): HTMLElement {
+  const link = h("button", { class: "lp-announce-link", type: "button" },
+    "Every backup restore-tested before it counts as healthy",
+    h("span", { class: "lp-announce-arrow", "aria-hidden": "true" }, "→"));
+  link.addEventListener("click", scrollToId("verification"));
+  return h("div", { class: "lp-announce" }, link);
+}
+
 export function landingScreen({ signedIn = false }: { signedIn?: boolean } = {}): HTMLElement {
   // Signed-in visitors can view the landing too; their CTAs go to the app,
   // not back through login.
@@ -125,6 +113,7 @@ export function landingScreen({ signedIn = false }: { signedIn?: boolean } = {})
 
   return h("div", { class: "landing" },
     h("a", { class: "lp-skip", href: signedIn ? "#/" : "#/login" }, signedIn ? "Skip to dashboard" : "Skip to sign in"),
+    announceBar(),
     h("header", { class: "lp-nav-wrap" },
       h("nav", { class: "lp-nav", "aria-label": "Sintry" },
         h("a", { class: "brand lp-brand", href: "#/welcome", "aria-label": "Sintry home" },
@@ -140,16 +129,23 @@ export function landingScreen({ signedIn = false }: { signedIn?: boolean } = {})
 
     h("main", {},
       h("section", { class: "lp-hero" },
-        matchaMesh("mesh-hero"),
+        h("div", { class: "lp-hero-glow", "aria-hidden": "true" }),
         h("div", { class: "lp-hero-inner" },
           h("p", { class: "lp-hero-pill" },
-            h("span", { class: "health-dot health-dot-live", "aria-hidden": "true" }),
+            h("span", { class: "lp-eyebrow-marker", "aria-hidden": "true" }),
             "Verified Postgres backups"),
-          h("h1", { class: "lp-headline" }, "Know every copy", h("br"), "restores."),
+          h("h1", { class: "lp-headline" }, "Know every copy", h("br"),
+            h("span", { class: "lp-accent-word" }, "restores"), "."),
           h("p", { class: "lp-sub" },
             "Sintry backs up your Postgres on a schedule, encrypts every copy into storage you control, and restores each backup to prove it works. Healthy means verified — never assumed."),
           h("div", { class: "lp-hero-actions" }, heroCta, proofLink),
           h("p", { class: "lp-footnote" }, "neon · supabase · any postgres — sign in with an email code, no password"))),
+
+      h("section", { class: "lp-providers-row", "aria-label": "Supported Postgres hosts" },
+        h("p", { class: "lp-providers-label" }, "Works where your Postgres already lives"),
+        h("div", { class: "lp-providers-names" },
+          h("span", {}, "Neon"), h("span", {}, "Supabase"),
+          h("span", {}, "Railway"), h("span", {}, "Any Postgres 14–17"))),
 
       h("section", { class: "lp-showcase", id: "product" },
         dashboardWindow(),
@@ -165,7 +161,8 @@ export function landingScreen({ signedIn = false }: { signedIn?: boolean } = {})
           valueCard("bell", "Loud when it matters.", "Email and signed webhooks the moment a backup or proof fails."))),
 
       h("section", { class: "lp-section lp-center", id: "verification" },
-        h("p", { class: "lp-eyebrow" }, "Verification"),
+        h("span", { class: "lp-ghost-num", "aria-hidden": "true" }, "01"),
+        h("p", { class: "lp-eyebrow" }, h("span", { class: "lp-eyebrow-marker", "aria-hidden": "true" }), "Verification"),
         h("h2", { class: "lp-h2" }, "A backup you haven't restored", h("br"), "is a hope, not a backup."),
         h("p", { class: "lp-lede" },
           "Most backup tools tell you a job finished. Sintry tells you the copy works — with the receipts attached to every backup."),
@@ -183,7 +180,9 @@ export function landingScreen({ signedIn = false }: { signedIn?: boolean } = {})
 
       h("section", { class: "lp-section", id: "providers" },
         h("div", { class: "lp-section-head" },
+          h("span", { class: "lp-ghost-num", "aria-hidden": "true" }, "02"),
           h("div", {},
+            h("p", { class: "lp-eyebrow" }, h("span", { class: "lp-eyebrow-marker", "aria-hidden": "true" }), "Providers & storage"),
             h("h2", { class: "lp-h2 lp-h2-left" }, "Built for where your", h("br"), "Postgres already lives."),
             h("p", { class: "lp-lede lp-lede-left" },
               "Connect in minutes with a connection string. Provider quirks handled, load guards on by default."))),
@@ -214,7 +213,8 @@ export function landingScreen({ signedIn = false }: { signedIn?: boolean } = {})
               h("h3", {}, title, " ", h("span", {}, body)))))),
 
       h("section", { class: "lp-section lp-faq", id: "faq" },
-        h("p", { class: "lp-eyebrow" }, "Questions"),
+        h("span", { class: "lp-ghost-num", "aria-hidden": "true" }, "03"),
+        h("p", { class: "lp-eyebrow" }, h("span", { class: "lp-eyebrow-marker", "aria-hidden": "true" }), "Questions"),
         h("h2", { class: "lp-h2" }, "Before you connect", h("br"), "a production database."),
         h("div", { class: "lp-faq-list" },
           ...faq.map(([question, answer]) =>
@@ -223,7 +223,7 @@ export function landingScreen({ signedIn = false }: { signedIn?: boolean } = {})
               h("p", {}, answer))))),
 
       h("section", { class: "lp-final" },
-        matchaMesh("mesh-final"),
+        h("div", { class: "lp-final-glow", "aria-hidden": "true" }),
         h("div", { class: "lp-final-inner" },
           mark(54),
           h("h2", { class: "lp-headline lp-headline-final" }, "Stop hoping.", h("br"), "Start knowing."),
@@ -232,11 +232,21 @@ export function landingScreen({ signedIn = false }: { signedIn?: boolean } = {})
           h("p", { class: "lp-footnote" }, "email code sign-in · read-only role · your bucket")))),
 
     h("footer", { class: "lp-footer" },
-      h("div", { class: "lp-footer-inner" },
-        h("a", { class: "brand", href: "#/welcome", "aria-label": "Sintry home" },
-          mark(22), h("span", {}, "sintry")),
-        h("p", {}, "Verified Postgres backups, in storage you control."),
-        h("div", { class: "lp-footer-links" },
+      h("div", { class: "lp-footer-grid" },
+        h("div", { class: "lp-footer-brand" },
+          h("a", { class: "brand", href: "#/welcome", "aria-label": "Sintry home" },
+            mark(22), h("span", {}, "sintry")),
+          h("p", {}, "Verified Postgres backups, in storage you control.")),
+        h("nav", { class: "lp-footer-col", "aria-label": "Product" },
+          h("h3", {}, "Product"),
+          navLink("Verification", "verification", "lp-footer-link"),
+          navLink("Providers", "providers", "lp-footer-link"),
+          navLink("FAQ", "faq", "lp-footer-link")),
+        h("nav", { class: "lp-footer-col", "aria-label": "App" },
+          h("h3", {}, "App"),
           h("a", { href: signedIn ? "#/" : "#/login" }, signedIn ? "Dashboard" : "Log in"),
-          h("a", { href: connectHref }, "Connect a database")))));
+          h("a", { href: connectHref }, "Connect a database"))),
+      h("div", { class: "lp-footer-base" },
+        h("p", {}, "Healthy means restore-tested — never assumed."),
+        h("p", { class: "mono" }, "postgres 14–17 · aes-256-gcm · s3-compatible"))));
 }

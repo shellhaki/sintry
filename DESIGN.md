@@ -52,17 +52,21 @@ tabular figures in every table.
 | One-color print, stamps, engraving | `brand/logo/symbol-mono-black.svg` or `-white.svg` |
 | Inline in UI at small sizes | `brand/logo/symbol-small.svg` |
 
-## Corners and surfaces (v7)
+## Surfaces (v8)
 
-Landing and non-dashboard pages follow Neon's design language with Haki's Matcha Mesh
-gradient: light cream hero (`#F3F0DC`) with ink type over an animated gradient mesh
-(`#D4E0A8`, `#C9D98F`, `#A9C46C`, `#7D9C47`; 12s seamless loop, transform-only,
-paused offscreen, static under reduced motion), mono uppercase eyebrows, fine grid
-lines, then the dark product window below. The dashboard follows Supabase Studio's
-structure: flush shell, product-menu sidebar, breadcrumb header, surface/border ramp,
-xs/sm density, 6–8px radius, lime only as the verified signal. Copy, mark and visuals
-are Sintry's own. (Supersedes the v6 Raycast-gloss direction at Haki's request,
-2026-12-21.)
+At Haki's direction (2026-12-21) the landing and non-dashboard pages replicate
+Neon's design system element by element, with Sintry's own name, mark, copy and
+product visuals in each equivalent slot: near-black green canvas (`#020604`),
+surfaces `#111315`/`#151617`/`#18191b`, hairline `#303236`, text ramp
+white/`#c9cbcf`/`#afb1b6`/`#797d86`, green accent `#00e599`/`#34d59a`, pale mint
+`#e4f1eb` reset section for verification, Inter display at weight ~450 with
+-0.04em tracking, mono uppercase eyebrows with triangle markers, numbered ghost
+sections, pill CTAs, sharp-cornered mono fragments, 4-6px radius, no shadows.
+The dashboard replicates Supabase Studio element by element: flush shell, 256px
+sidebar, 30px nav rows, 48px breadcrumb header, h-8 controls, 6px radius,
+surface/border/foreground ramp, brand green `#3ecf8e` for primary actions and
+the verified signal. No Neon or Supabase text, logos or images are used.
+(Supersedes v7 Matcha Mesh and v6 Raycast directions.)
 
 ## Motion
 
