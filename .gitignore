@@ -1,0 +1,28 @@
+# Dependencies and build output
+node_modules/
+dist/
+build/
+.wrangler/
+.turbo/
+
+# Environment and secrets — never commit real values
+.env
+.env.*
+!.env.example
+.dev.vars
+
+# Generated brand rasters (source SVGs live in brand/logo/)
+brand/png/
+
+# Local databases and dumps — Sintry handles other people's backups;
+# its own repo never contains one
+*.dump
+*.sql.gz
+*.sqlite
+*.db
+
+# OS and editor noise
+.DS_Store
+.idea/
+.vscode/
+*.log
