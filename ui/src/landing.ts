@@ -218,7 +218,7 @@ function providerCards(): HTMLElement {
       h("article", { class: "lp-provider-card rv", style: `--d:${i * 110}ms` },
         h("div", { class: "lp-provider-top" }, mark(22), h("b", {}, name),
           h("span", { class: "lp-live-dot", "aria-hidden": "true" })),
-        h("p", {}, a), h("p", { class: "lp-provider-dim" }, b),
+        h("p", {}, a), b ? h("p", { class: "lp-provider-dim" }, b) : null,
         h("code", {}, mono))));
 }
 
@@ -443,7 +443,7 @@ export function landingScreen({ signedIn = false }: { signedIn?: boolean } = {})
           "aria-hidden": "true", fetchpriority: "high" }),
         h("div", { class: "lp-hero-shade", "aria-hidden": "true" }),
         h("div", { class: "lp-hero-inner" },
-          h("div", { class: "lp-hero-eye anim-scope" }, mark(64, "healthy")),
+          h("div", { class: "lp-hero-eye anim-scope" }, mark(72, "healthy")),
           h("h1", { class: "lp-headline" }, "Know every copy", h("br"),
             h("span", { class: "lp-accent-word" }, "restores"), "."),
           h("p", { class: "lp-sub" },
