@@ -146,7 +146,8 @@ pre.code{background:var(--ink);border:1px solid var(--line);border-radius:var(--
 .big-mark{display:flex;flex-direction:column;align-items:center;gap:14px;padding:12px 0 4px;text-align:center}
 .retention-rings{display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
 .retention-rings .pill{font-size:11.5px;padding:4px 11px}
-.tabs{display:flex;gap:2px;border-bottom:1px solid var(--line);margin-bottom:24px;overflow-x:auto}
+.tabs{display:flex;gap:2px;border-bottom:1px solid var(--line);margin-bottom:24px;overflow-x:auto;scrollbar-width:none}
+.tabs::-webkit-scrollbar{display:none}
 .tabs button{background:none;border:none;color:var(--muted);font-size:13.5px;font-weight:600;padding:10px 14px;
   border-bottom:2px solid transparent;margin-bottom:-1px;white-space:nowrap}
 .tabs button:hover{color:var(--paper)}
@@ -211,10 +212,14 @@ pre.code{background:var(--ink);border:1px solid var(--line);border-radius:var(--
 @media (max-width:720px){
   .main{padding:26px 16px 72px}
   .topbar-in{padding:0 16px;gap:10px}
-  .nav{margin-left:0;overflow-x:auto}
-  .nav a{padding:7px 9px}
+  .nav{margin-left:0;overflow-x:auto;scrollbar-width:none;flex:1;min-width:0}
+  .nav::-webkit-scrollbar{display:none}
+  .nav a{padding:7px 8px;font-size:12.5px}
   .org-name{display:none}
-  .brand span{display:none}
+  .topbar .brand span{display:none}
+  .topbar-right .btn-primary{display:none}
+  .topbar-right{gap:8px}
+  .topbar-right .btn{padding:6px 10px;font-size:12.5px}
   .form-grid,.provider-row{grid-template-columns:1fr}
   .kv{grid-template-columns:1fr;gap:3px 0}
   .kv dd{margin-bottom:10px}
@@ -222,7 +227,7 @@ pre.code{background:var(--ink);border:1px solid var(--line);border-radius:var(--
   .ledger table,.ledger tbody,.ledger tr,.ledger td{display:block;width:100%}
   .ledger thead{display:none}
   .ledger tbody tr{border:1px solid var(--line);border-radius:var(--radius);background:var(--panel);padding:8px 4px;margin-bottom:12px}
-  .ledger td{border-bottom:none;padding:7px 14px;display:flex;justify-content:space-between;align-items:center;gap:18px}
+  .ledger td{border-bottom:none;padding:7px 14px;display:flex;justify-content:space-between;align-items:center;gap:18px;min-width:0;overflow-wrap:anywhere}
   .ledger td::before{content:attr(data-label);font-family:var(--mono);font-size:10.5px;letter-spacing:.09em;
     text-transform:uppercase;color:var(--faint);flex:none}
   .ledger td.cell-main{display:block}
