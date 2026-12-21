@@ -3,7 +3,7 @@
 ## The brand
 
 Sintry is a hosted service that backs up Postgres databases on a schedule, stores encrypted copies
-the customer controls, and proves each backup works by restoring it. The name fuses *sentry* with a
+the customer controls, and proves each backup works by restoring it. The name is short and ownable: a guard
 short, ownable ending: a guard that watches while you sleep.
 
 It should evoke vigilance, proof and calm — the feeling of a system that is being watched by
@@ -48,7 +48,7 @@ experimental mobile sites). Structure was taken; no shapes were.
 ## Directions explored
 
 1. **Liquid S** — two mirroring snapshot arcs in chrome. Flashy, dated on arrival, finish over form.
-2. **Sentry eye** — concentric broken rings around a glowing verified point. Chosen: it says
+2. **Sintry eye** — concentric broken rings around a glowing verified point. Chosen: it says
    "watching your backups" and the rings are the retention layers.
 3. **Time-loop spiral** — Swiss/brutalist square spiral with one orange break. Timeless, colder.
 

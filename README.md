@@ -29,7 +29,7 @@ independently of the database provider, and then proves the backup works by rest
 scratch database. If a backup fails, runs late, shrinks suspiciously, or fails verification, you hear
 about it before you need it.
 
-The name is the product: a sentry. It watches the thing nobody watches.
+The name is the product: Sintry watches the thing nobody watches.
 
 ## Why it exists
 
@@ -113,7 +113,8 @@ containerised Bun services and everything else stays on Cloudflare. Details and 
 ## Start building
 
 The backend is built: Hono + Bun + Zod API for Cloudflare Workers, plus Bun backup/verify
-workers. See [`docs/backend.md`](docs/backend.md) to run and deploy it. The dashboard comes later. The rough solo order is eight weeks to billing, hardening and a
+workers, and the dashboard SPA in `ui/` (vanilla TypeScript, served same-origin by Workers
+static assets). See [`docs/backend.md`](docs/backend.md) to run and deploy it. The rough solo order is eight weeks to billing, hardening and a
 private beta with five users:
 
 1. **Week 1** — schema, auth, API skeleton, job queue
@@ -134,13 +135,13 @@ Dashboard → Secrets for the Sintry project's `default` environment.
 
 ## Status
 
-Backend implemented and test-covered; not yet deployed. Real Neon, a live backup against a
+Backend and dashboard implemented and test-covered; not yet deployed. Real Neon, a live backup against a
 customer database, and the Cloudflare deploy are still to verify once secrets are filled in Envi.
 Pricing in the spec is a hypothesis to test with the first ten users, not a published plan.
 
 ## Brand
 
-The mark is a sentry eye: broken concentric rings — retention layers, watched in turn — around a
+The mark is the Sintry eye: broken concentric rings — retention layers, watched in turn — around a
 single verified point. Lime on near-black, with a full set of variants for light, dark, mono,
 favicon, app icon, avatar and social use in [`brand/`](brand/README.md). Usage rules are in
 [`brand/USAGE.md`](brand/USAGE.md).

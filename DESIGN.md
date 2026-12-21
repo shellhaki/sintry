@@ -5,7 +5,7 @@ One page of visual identity. The full logo system and usage rules live in
 
 ## The mark
 
-A sentry eye: broken concentric rings around a single solid point. The rings are retention layers —
+The Sintry eye: broken concentric rings around a single solid point. The rings are retention layers —
 24 hours, 7 days, 4 weeks, 6 months — each one watched in turn; the gaps are the moments between
 backups; the center point is the verified copy, the one thing Sintry exists to prove. It reads as
 radar, as an eye, and as a target, which is the whole product in one shape: watch, verify, know.
