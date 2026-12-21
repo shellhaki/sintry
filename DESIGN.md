@@ -52,6 +52,17 @@ tabular figures in every table.
 | One-color print, stamps, engraving | `brand/logo/symbol-mono-black.svg` or `-white.svg` |
 | Inline in UI at small sizes | `brand/logo/symbol-small.svg` |
 
+## Surfaces (v9)
+
+v8's Neon color scheme and hero stay; below the hero every landing section is
+a living product visual, never a plain text block: animated verification
+pipeline (dump → encrypt → scratch restore → proof) with tabbed proof card and
+Passed stamps, interactive direct-vs-pooler connection toggle, encryption
+envelope + bucket objects, retention rings that highlight per tier, signed
+webhook/email alert mocks, syntax-colored code steps, and a comparison table.
+Motion is CSS/SVG/JS only, pauses offscreen, and is static under
+prefers-reduced-motion.
+
 ## Surfaces (v8)
 
 At Haki's direction (2026-12-21) the landing and non-dashboard pages replicate
