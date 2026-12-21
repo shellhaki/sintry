@@ -1,11 +1,10 @@
 import { h, healthBadge, icon, mark } from "./dom.ts";
 
 /**
- * Public landing page (v9). Neon color scheme + hero kept (Haki liked
- * them); every section below the hero is a living product visual —
- * animated verification pipeline with tabbed proof, interactive
- * provider connection toggle, encryption-envelope diagram, retention
- * rings, alert mocks, code steps, comparison. Sintry copy/assets own.
+ * Public landing page (v10). Centered full-viewport hero over a
+ * generated eye-ring backdrop, glass floating nav, provider logo
+ * marquee, compact verification pipeline, vault section as the
+ * strongest block. Neon scheme; Sintry copy/assets own.
  * CSS/SVG/JS only; motion pauses offscreen, reduced-motion safe.
  */
 
@@ -139,16 +138,16 @@ function valueCard(iconName: "check" | "storage" | "bell" | "database", title: s
 /* ---------------- verification: pipeline + tabbed proof ---------------- */
 function pipeline(): HTMLElement {
   const stages: Array<[string, string, string]> = [
-    ["01", "Dump", "pg_dump from a read-only role, load-guarded"],
-    ["02", "Encrypt", "AES-256-GCM, fresh data key per backup"],
-    ["03", "Scratch restore", "pg_restore into a throwaway database"],
-    ["04", "Proof", "checksum, size, contents — stamped"],
+    ["01", "Dump", "read-only role"],
+    ["02", "Encrypt", "AES-256-GCM"],
+    ["03", "Restore", "into a scratch database"],
+    ["04", "Proof", "checksum · size · contents"],
   ];
   const flow = svgEl("svg", { viewBox: "0 0 1000 24", class: "lp-flow", "aria-hidden": "true", preserveAspectRatio: "none" });
   flow.append(svgEl("line", { x1: "0", y1: "12", x2: "1000", y2: "12", class: "lp-flow-track" }));
   flow.append(svgEl("line", { x1: "0", y1: "12", x2: "1000", y2: "12", class: "lp-flow-pulse" }));
   return h("div", { class: "lp-pipeline anim-scope" },
-    h("div", { class: "lp-pipe-eye", "aria-hidden": "true" }, mark(76, "healthy")),
+    h("div", { class: "lp-pipe-eye", "aria-hidden": "true" }, mark(56, "healthy")),
     flow,
     h("ol", { class: "lp-pipe-stages" },
       ...stages.map(([num, title, body], i) =>
@@ -157,71 +156,6 @@ function pipeline(): HTMLElement {
           h("span", { class: "lp-pipe-num" }, num),
           h("b", {}, title),
           h("span", {}, body)))));
-}
-
-function proofTabs(): HTMLElement {
-  const panels: Array<{ id: string; label: string; build: () => HTMLElement }> = [
-    { id: "checksum", label: "Checksum", build: () =>
-      h("div", { class: "lp-proof-body" },
-        h("p", { class: "lp-proof-line" }, h("span", {}, "recorded"), h("code", {}, "sha256 9f2c…a41b")),
-        h("p", { class: "lp-proof-line" }, h("span", {}, "stored object"), h("code", {}, "sha256 9f2c…a41b")),
-        h("div", { class: "lp-hashbar", "aria-hidden": "true" },
-          ...Array.from({ length: 32 }, (_, i) => h("i", { style: `--d:${i * 45}ms` }))),
-        h("p", { class: "lp-proof-note" }, "Every byte that landed in your bucket is the byte the dump produced.")) },
-    { id: "restore", label: "Restore", build: () =>
-      h("div", { class: "lp-proof-body" },
-        h("p", { class: "lp-proof-line" }, h("span", {}, "scratch database"), h("code", {}, "sintry-verify-7f3a")),
-        h("div", { class: "lp-timing" },
-          ...([["dump", 82, "1.9s"], ["encrypt + upload", 64, "1.4s"], ["restore", 92, "2.6s"], ["count + compare", 38, "0.6s"]] as Array<[string, number, string]>)
-            .map(([label, pct, time], i) =>
-              h("div", { class: "lp-timing-row" },
-                h("span", {}, label),
-                h("span", { class: "lp-timing-track" },
-                  h("i", { style: `--w:${pct}%;--d:${i * 180}ms` })),
-                h("code", {}, time)))),
-        h("p", { class: "lp-proof-note" }, "pg_restore exits cleanly, or the backup never counts as healthy.")) },
-    { id: "contents", label: "Contents", build: () =>
-      h("div", { class: "lp-proof-body" },
-        h("div", { class: "lp-counts" },
-          ...([["tables", "42"], ["sequences", "38"], ["rows sampled", "128400"], ["indexes", "96"]] as Array<[string, string]>)
-            .map(([label, value]) =>
-              h("div", { class: "lp-count" },
-                h("b", { "data-count": value }, "0"),
-                h("span", {}, label)))),
-        h("p", { class: "lp-proof-note" }, "What came back is counted against the source — not assumed.")) },
-  ];
-  const tablist = h("div", { class: "lp-tabs", role: "tablist", "aria-label": "Verification proof" });
-  const body = h("div", { class: "lp-proof-tabbody" });
-  const stamps = h("div", { class: "lp-stamps", "aria-hidden": "true" },
-    ...["Checksum", "Size", "Restore", "Contents"].map((label, i) =>
-      h("span", { class: "lp-stamp", style: `--d:${600 + i * 420}ms` }, icon("check", 12), label, " passed")));
-  const select = (index: number) => {
-    tablist.querySelectorAll("button").forEach((btn, i) => {
-      btn.setAttribute("aria-selected", String(i === index));
-      btn.tabIndex = i === index ? 0 : -1;
-    });
-    body.replaceChildren(panels[index]!.build());
-    body.querySelectorAll<HTMLElement>("[data-count]").forEach((el) => {
-      if (reducedMotion()) el.textContent = Number(el.dataset.count).toLocaleString("en-US");
-      else countUp(el);
-    });
-  };
-  panels.forEach((panel, i) => {
-    const btn = h("button", { type: "button", role: "tab", id: `lp-tab-${panel.id}`,
-      "aria-selected": String(i === 0) }, panel.label) as HTMLButtonElement;
-    btn.addEventListener("click", () => select(i));
-    btn.addEventListener("keydown", (event) => {
-      if (event.key === "ArrowRight") select((i + 1) % panels.length);
-      if (event.key === "ArrowLeft") select((i + panels.length - 1) % panels.length);
-    });
-    tablist.append(btn);
-  });
-  select(0);
-  return h("div", { class: "lp-proof-card anim-scope rv" },
-    h("div", { class: "lp-proof-head" },
-      h("span", { class: "lp-proof-title" }, mark(20, "healthy"), "production — backup proof"),
-      h("span", { class: "lp-proof-when mono" }, "verified 4 min ago")),
-    tablist, body, stamps);
 }
 
 /* ---------------- providers: interactive connection toggle ---------------- */
@@ -274,10 +208,10 @@ function providerToggle(): HTMLElement {
 
 function providerCards(): HTMLElement {
   const cards: Array<[string, string, string, string]> = [
-    ["Neon", "Direct host for dumps", "pooler auto-detected", "ep-…-pooler → blocked"],
-    ["Supabase", "Session mode, not transaction", "Storage files noted separately", "pooler :6543 → warned"],
-    ["Railway", "Public TCP proxy checked", "egress allowlist shown", "proxy.rlwy.net → ok"],
-    ["Any Postgres 14–17", "TLS + read-only role", "version matched pg_dump", "GRANT pg_read_all_data"],
+    ["Neon", "Direct host. Pooler blocked.", "", "ep-…-pooler → blocked"],
+    ["Supabase", "Session mode, not transaction.", "", "pooler :6543 → warned"],
+    ["Railway", "TCP proxy checked.", "", "proxy.rlwy.net → ok"],
+    ["Postgres 14–17", "TLS + read-only role.", "", "GRANT pg_read_all_data"],
   ];
   return h("div", { class: "lp-provider-grid" },
     ...cards.map(([name, a, b, mono], i) =>
@@ -464,20 +398,10 @@ function comparison(): HTMLElement {
             h("td", { class: "lp-compare-us" }, icon("check", 14), us))))));
 }
 
-function sectionHead(num: string, eyebrow: string, title: Node | string, lede: string): HTMLElement {
+function sectionHead(_num: string, _eyebrow: string, title: Node | string, lede: string): HTMLElement {
   return h("div", { class: "lp-section-head rv" },
-    h("span", { class: "lp-ghost-num", "aria-hidden": "true" }, num),
-    h("p", { class: "lp-eyebrow" }, h("span", { class: "lp-eyebrow-marker", "aria-hidden": "true" }), eyebrow),
     h("h2", { class: "lp-h2 lp-h2-left" }, title),
     h("p", { class: "lp-lede lp-lede-left" }, lede));
-}
-
-function announceBar(): HTMLElement {
-  const link = h("button", { class: "lp-announce-link", type: "button" },
-    "Every backup restore-tested before it counts as healthy",
-    h("span", { class: "lp-announce-arrow", "aria-hidden": "true" }, "→"));
-  link.addEventListener("click", scrollToId("verification"));
-  return h("div", { class: "lp-announce" }, link);
 }
 
 export function landingScreen({ signedIn = false }: { signedIn?: boolean } = {}): HTMLElement {
@@ -499,7 +423,6 @@ export function landingScreen({ signedIn = false }: { signedIn?: boolean } = {})
 
   const root = h("div", { class: "landing" },
     h("a", { class: "lp-skip", href: signedIn ? "#/" : "#/login" }, signedIn ? "Skip to dashboard" : "Skip to sign in"),
-    announceBar(),
     h("header", { class: "lp-nav-wrap" },
       h("nav", { class: "lp-nav", "aria-label": "Sintry" },
         h("a", { class: "brand lp-brand", href: "#/welcome", "aria-label": "Sintry home" },
@@ -516,29 +439,35 @@ export function landingScreen({ signedIn = false }: { signedIn?: boolean } = {})
 
     h("main", {},
       h("section", { class: "lp-hero" },
-        h("div", { class: "lp-hero-glow", "aria-hidden": "true" }),
+        h("img", { class: "lp-hero-bg", src: "/assets/hero-bg.webp", alt: "",
+          "aria-hidden": "true", fetchpriority: "high" }),
+        h("div", { class: "lp-hero-shade", "aria-hidden": "true" }),
         h("div", { class: "lp-hero-inner" },
-          h("p", { class: "lp-hero-pill" },
-            h("span", { class: "lp-eyebrow-marker", "aria-hidden": "true" }),
-            "Verified Postgres backups"),
+          h("div", { class: "lp-hero-eye anim-scope" }, mark(64, "healthy")),
           h("h1", { class: "lp-headline" }, "Know every copy", h("br"),
             h("span", { class: "lp-accent-word" }, "restores"), "."),
           h("p", { class: "lp-sub" },
-            "Sintry backs up your Postgres on a schedule, encrypts every copy into storage you control, and restores each backup to prove it works. Healthy means verified — never assumed."),
-          h("div", { class: "lp-hero-actions" }, heroCta, proofLink),
-          h("p", { class: "lp-footnote" }, "neon · supabase · any postgres — sign in with an email code, no password"))),
+            "Scheduled Postgres backups, encrypted into your storage — each one restore-tested before it counts."),
+          h("div", { class: "lp-hero-actions" }, heroCta, proofLink)),
+        h("div", { class: "lp-scroll-cue", "aria-hidden": "true" }, h("span", {}))),
 
       h("section", { class: "lp-providers-row", "aria-label": "Supported Postgres hosts" },
-        h("p", { class: "lp-providers-label" }, "Works where your Postgres already lives"),
-        h("div", { class: "lp-providers-names" },
-          h("span", {}, "Neon"), h("span", {}, "Supabase"),
-          h("span", {}, "Railway"), h("span", {}, "Any Postgres 14–17"))),
+        h("div", { class: "lp-marquee" },
+          h("div", { class: "lp-marquee-track" },
+            ...[0, 1].map((copy) =>
+              h("div", { class: "lp-marquee-set", "aria-hidden": copy ? "true" : undefined },
+                ...([["neon", "Neon"], ["supabase", "Supabase"], ["railway", "Railway"],
+                     ["postgresql", "PostgreSQL 14–17"]] as Array<[string, string]>)
+                  .map(([file, name]) =>
+                    h("span", { class: "lp-logo-item" },
+                      h("img", { src: `/assets/${file}.svg`, alt: "", "aria-hidden": "true" }),
+                      name))))))),
 
       h("section", { class: "lp-showcase", id: "product" },
         dashboardWindow(),
         h("p", { class: "lp-caption" },
-          h("b", {}, "The watch floor. "),
-          "One verdict, an attention queue, and the evidence behind every green badge.")),
+          h("b", {}, "One verdict. "),
+          "Evidence behind every green badge.")),
 
       h("section", { class: "lp-section" },
         h("div", { class: "lp-values" },
@@ -555,26 +484,26 @@ export function landingScreen({ signedIn = false }: { signedIn?: boolean } = {})
               h("span", {}, "staging — paged in 40s"))))),
 
       h("section", { class: "lp-section lp-center", id: "verification" },
-        h("span", { class: "lp-ghost-num", "aria-hidden": "true" }, "01"),
-        h("p", { class: "lp-eyebrow" }, h("span", { class: "lp-eyebrow-marker", "aria-hidden": "true" }), "Verification"),
         h("h2", { class: "lp-h2" }, "A backup you haven't restored", h("br"), "is a hope, not a backup."),
-        h("p", { class: "lp-lede" },
-          "Most backup tools tell you a job finished. Sintry runs the whole pipeline — then shows you the receipts."),
-        pipeline(),
-        proofTabs()),
+        pipeline()),
 
       h("section", { class: "lp-section", id: "providers" },
         sectionHead("02", "Providers",
-          h("span", {}, "Built for where your", h("br"), "Postgres already lives."),
-          "Connect in minutes with a connection string. Try the toggle — this is the check Sintry runs before your first dump."),
+          h("span", {}, "Where your Postgres lives."),
+          "One connection string. Sintry checks it before the first dump — try the toggle."),
         providerToggle(),
         providerCards()),
 
-      h("section", { class: "lp-section", id: "storage" },
-        sectionHead("03", "Storage & encryption",
-          h("span", {}, "Your bucket.", h("br"), "Your keys. Your exit."),
-          "Every copy is envelope-encrypted before it leaves the worker, then written to storage you control with write-only credentials."),
-        h("div", { class: "lp-storage-grid" }, envelope(), bucketVisual())),
+      h("section", { class: "lp-vault", id: "storage" },
+        h("img", { class: "lp-vault-bg", src: "/assets/vault-bg.webp", alt: "",
+          "aria-hidden": "true", loading: "lazy" }),
+        h("div", { class: "lp-vault-shade", "aria-hidden": "true" }),
+        h("div", { class: "lp-vault-inner" },
+          h("h2", { class: "lp-vault-title" }, "Your bucket.", h("br"),
+            "Your keys. ", h("span", { class: "lp-accent-word" }, "Your exit"), "."),
+          h("p", { class: "lp-vault-lede" },
+            "Encrypted before it leaves the worker. Written to storage you control. Downloadable and restorable without us."),
+          h("div", { class: "lp-storage-grid" }, envelope(), bucketVisual()))),
 
       h("section", { class: "lp-section", id: "retention" },
         sectionHead("04", "Retention",
@@ -601,9 +530,7 @@ export function landingScreen({ signedIn = false }: { signedIn?: boolean } = {})
         comparison()),
 
       h("section", { class: "lp-section lp-faq", id: "faq" },
-        h("span", { class: "lp-ghost-num", "aria-hidden": "true" }, "08"),
-        h("p", { class: "lp-eyebrow" }, h("span", { class: "lp-eyebrow-marker", "aria-hidden": "true" }), "Questions"),
-        h("h2", { class: "lp-h2" }, "Before you connect", h("br"), "a production database."),
+        h("h2", { class: "lp-h2" }, "Questions."),
         h("div", { class: "lp-faq-list" },
           ...faq.map(([question, answer]) =>
             h("details", { class: "lp-faq-item" },

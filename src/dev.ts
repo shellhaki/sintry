@@ -30,13 +30,15 @@ Bun.serve({
   async fetch(request) {
     const path = new URL(request.url).pathname;
     if (path.startsWith("/v1/") || path === "/health") return app.fetch(request);
-    // Self-hosted fonts from public/fonts (basename only, no traversal).
+    // Self-hosted fonts/assets (basename only, no traversal).
     const font = path.match(/^\/fonts\/([A-Za-z0-9._-]+\.(?:woff2|txt))$/);
-    const file = font ? `public/fonts/${font[1]}` : STATIC[path];
+    const asset = path.match(/^\/assets\/([A-Za-z0-9._-]+\.(?:webp|svg|png|jpg))$/);
+    const file = font ? `public/fonts/${font[1]}`
+      : asset ? `public/assets/${asset[1]}` : STATIC[path];
     if (file) {
       const handle = Bun.file(file);
       if (await handle.exists()) return new Response(handle);
-      if (font) return new Response("Not found", { status: 404 });
+      if (font || asset) return new Response("Not found", { status: 404 });
       return new Response("Dashboard not built. Run: bun run build:ui", { status: 503 });
     }
     // SPA fallback for unknown non-API paths, like Workers assets.

@@ -24,5 +24,9 @@ await mkdir("public/fonts", { recursive: true });
 for (const file of await readdir("ui/fonts")) {
   await copyFile(`ui/fonts/${file}`, `public/fonts/${file}`);
 }
+await mkdir("public/assets", { recursive: true });
+for (const file of await readdir("ui/assets")) {
+  await copyFile(`ui/assets/${file}`, `public/assets/${file}`);
+}
 const bytes = result.outputs.reduce((sum, output) => sum + output.size, 0);
 console.log(`ui built: public/app.js ${(bytes / 1024).toFixed(1)} KiB + index.html + styles.css`);
