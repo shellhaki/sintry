@@ -195,7 +195,10 @@ export class S3Storage {
     this.secretAccessKey = parsed.data.secretAccessKey;
     this.region = parsed.data.region ?? DEFAULT_REGION;
     this.partSizeBytes = parsed.data.partSizeBytes ?? DEFAULT_PART_SIZE;
-    this.fetchFn = fetchFn ?? fetch;
+    // Wrap global fetch: calling it as this.fetchFn() loses its binding
+    // and throws in Cloudflare Workers ("could not reach the storage
+    // endpoint" on every API-side storage request, while Bun was fine).
+    this.fetchFn = fetchFn ?? (((input, init) => fetch(input, init)) as typeof fetch);
   }
 
   private objectUrl(key: string): URL {
@@ -272,12 +275,7 @@ export class S3Storage {
     const signature = await this.signature(canonicalRequest, amzDate, dateStamp);
     const scope = `${dateStamp}/${this.region}/s3/aws4_request`;
 
-    // Per-request timeout via AbortController, NOT AbortSignal.timeout:
-    // timeout signal + redirect:"manual" makes fetch throw in Cloudflare
-    // Workers (verified live against R2, 2026-12-22), which surfaced as
-    // "could not reach the storage endpoint" on the write test while the
-    // same code passed from the backup worker. Manual redirects stay as
-    // the SSRF bounce guard.
+    // Per-request timeout; manual redirects as SSRF bounce guard.
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 120_000);
     const init: RequestInit = {

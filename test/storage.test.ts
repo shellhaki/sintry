@@ -345,6 +345,24 @@ describe("S3Storage small objects", () => {
     );
   });
 
+  test("default fetch keeps its binding (Workers throws otherwise)", async () => {
+    const original = globalThis.fetch;
+    // Simulate Cloudflare Workers: fetch throws when called with a
+    // foreign `this` (e.g. stored on a class and called as a method).
+    globalThis.fetch = function (this: unknown, input: any, init?: any) {
+      if (this !== undefined && this !== globalThis) throw new TypeError("Illegal invocation");
+      return original(input, init);
+    } as typeof fetch;
+    try {
+      const storage = new S3Storage({
+        endpoint, bucket: BUCKET, accessKeyId: ACCESS_KEY, secretAccessKey: SECRET_KEY,
+      });
+      await storage.testWrite();
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+
   test("testWrite puts and deletes a probe, leaving nothing behind", async () => {
     const storage = makeStorage();
     await storage.testWrite();
