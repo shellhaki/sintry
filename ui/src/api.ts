@@ -136,9 +136,10 @@ export const api = {
     post<Database & { warnings: string[]; firstBackupJobId: string }>("/v1/databases", data),
   patchDatabase: (id: string, data: { name?: string; intervalMinutes?: number; storageTargetId?: string; status?: "watching" | "paused"; connectionString?: string }) =>
     request<Database & { warnings?: string[] }>(`/v1/databases/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(data) }),
-  deleteDatabase: (id: string) =>
-    request<{ id: string; deleted: boolean; status?: string; message?: string }>(
-      `/v1/databases/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  deleteDatabase: (id: string, deleteBackupFiles = false) =>
+    request<{ id: string; deleted: boolean; backupsRemoved?: number; message?: string }>(
+      `/v1/databases/${encodeURIComponent(id)}${deleteBackupFiles ? "?deleteBackupFiles=true" : ""}`,
+      { method: "DELETE" }),
   backupNow: (id: string) => post<{ jobId: string; status: string }>(`/v1/databases/${encodeURIComponent(id)}/backup-now`),
   backups: (id: string, cursor?: string) =>
     request<{ backups: Backup[]; nextCursor: string | null }>(

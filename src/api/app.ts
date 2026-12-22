@@ -1589,31 +1589,46 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
   app.delete("/v1/databases/:id", async (c) => {
     requireRole(c, "owner", "delete databases");
     const id = paramId(c);
-    await getDatabase(c, id);
-    // Backup metadata is RESTRICT-protected: deleting a database must not
-    // silently drop the record of objects in a customer bucket. With backups
-    // present, stop watching (pause) and keep the history; without, delete.
-    const counts = await db.query<{ count: number }>(
-      `SELECT count(*)::int AS count FROM backups WHERE database_id = $1`,
-      [id],
+    const database = await getDatabase(c, id);
+    const deleteBackupFiles = c.req.query("deleteBackupFiles") === "true";
+    const backups = await db.query<{ id: string; object_key: string | null; storage_target_id: string | null }>(
+      `SELECT id, object_key, storage_target_id FROM backups WHERE database_id = $1 AND org_id = $2`,
+      [id, c.get("orgId")],
     );
-    if ((counts[0]?.count ?? 0) > 0) {
-      await db.query(
-        `UPDATE databases SET status = $3 WHERE id = $1 AND org_id = $2`,
-        [id, c.get("orgId"), "paused"],
-      );
-      await audit(c, "database.deleted", "database", id, { mode: "paused_backups_kept" });
-      return c.json({
-        id,
-        deleted: false,
-        status: "paused",
-        message:
-          "Watching stopped. This database has backups, so its history was kept; backup files in your bucket are untouched.",
-      });
+    let filesDeleted = 0;
+    if (deleteBackupFiles) {
+      // Delete objects first: if storage fails, nothing is removed and the
+      // owner can retry or choose to keep the files.
+      const byTarget = new Map<string, string[]>();
+      for (const b of backups) {
+        if (!b.object_key || !b.storage_target_id) continue;
+        const keys = byTarget.get(b.storage_target_id) ?? [];
+        keys.push(b.object_key, `${b.object_key}.manifest.json`);
+        byTarget.set(b.storage_target_id, keys);
+      }
+      try {
+        for (const [targetId, keys] of byTarget) {
+          const storage = await storageFor(await getStorageTarget(c, targetId));
+          for (const key of keys) { await storage.deleteObject(key); filesDeleted++; }
+        }
+      } catch {
+        throw new SintryError("storage_delete_failed",
+          "Sintry could not delete the backup files from storage, so nothing was deleted. Check the bucket credentials, or delete keeping the files.", 502);
+      }
     }
+    // Cancel queued work, then remove backup records (RESTRICT FK) and the
+    // database itself. Pause is a separate PATCH status action.
+    await db.query(`DELETE FROM jobs WHERE database_id = $1 AND status = 'queued'`, [id]);
+    await db.query(`DELETE FROM backups WHERE database_id = $1 AND org_id = $2`, [id, c.get("orgId")]);
     await db.query(`DELETE FROM databases WHERE id = $1 AND org_id = $2`, [id, c.get("orgId")]);
-    await audit(c, "database.deleted", "database", id, { mode: "hard" });
-    return c.json({ id, deleted: true });
+    await audit(c, "database.deleted", "database", id, {
+      mode: "hard", name: database.name, backupsRemoved: backups.length,
+      backupFiles: deleteBackupFiles ? "deleted" : "kept_in_bucket", filesDeleted,
+    });
+    return c.json({ id, deleted: true, backupsRemoved: backups.length,
+      message: deleteBackupFiles
+        ? "Database and its backup files deleted permanently."
+        : "Database deleted permanently. Encrypted backup files remain in your bucket." });
   });
 
   app.post("/v1/databases/:id/backup-now", async (c) => {

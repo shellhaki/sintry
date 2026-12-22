@@ -300,6 +300,9 @@ class FakeDb implements Db {
     if (/count\(\*\)::int AS count FROM backups/i.test(sql)) {
       return [{ count: (t.backups ?? []).filter((r) => r.database_id === params[0]).length }];
     }
+    if (/FROM backups WHERE database_id/i.test(sql)) {
+      return (t.backups ?? []).filter((r) => r.database_id === params[0] && r.org_id === params[1]);
+    }
     if (/FROM login_codes/i.test(sql)) {
       const rows = (t.login_codes ?? []).filter(
         (r) =>
@@ -911,7 +914,7 @@ describe("databases", () => {
     );
   });
 
-  test("patch pauses and resumes; delete keeps history when backups exist", async () => {
+  test("patch pauses and resumes; delete permanently deletes even when backups exist", async () => {
     const h = makeHarness();
     const { cookie, org } = await signIn(h, "ada@example.com");
     const created = await createDatabase(h, cookie);
@@ -928,14 +931,16 @@ describe("databases", () => {
     seedBackup(h, id, String(org.id));
     const deleted = await call(h, "DELETE", `/v1/databases/${id}`, { cookie });
     expect(deleted.status).toBe(200);
-    expect(deleted.body.deleted).toBe(false);
-    expect(deleted.body.status).toBe("paused");
-    expect(h.db.tables.databases).toHaveLength(1);
+    expect(deleted.body.deleted).toBe(true);
+    expect(h.db.tables.databases).toHaveLength(0);
+    expect((h.db.tables.backups ?? []).filter((b) => b.database_id === id)).toHaveLength(0);
+    const gone = await call(h, "GET", `/v1/databases/${id}`, { cookie });
+    expect(gone.status).toBe(404);
 
     const second = await createDatabase(h, cookie, "Scratch");
     const hardDelete = await call(h, "DELETE", `/v1/databases/${String(second.body.id)}`, { cookie });
     expect(hardDelete.body.deleted).toBe(true);
-    expect(h.db.tables.databases).toHaveLength(1);
+    expect(h.db.tables.databases).toHaveLength(0);
   });
 
   test("policy get/put round-trips retention and verification mode", async () => {

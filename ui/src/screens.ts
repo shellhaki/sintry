@@ -306,14 +306,18 @@ function openDbMenu(db: Database, invoker: HTMLButtonElement, ctx: Ctx): void {
           ctx.rerender();
         } catch (error) { toast(errText(error), "error"); }
       })() },
+    { label: "Restore latest backup", run: () => navigate(`#/databases/${db.id}`) },
     { label: "Settings", run: () => navigate(`#/databases/${db.id}/settings`) },
-    { label: "Delete", danger: true, minRole: "owner", run: () => {
+    { label: "Delete permanently", danger: true, minRole: "owner", run: () => {
         const typed = textInput({ id: "del-confirm", autocomplete: "off", placeholder: db.name });
-        const confirmBtn = h("button", { class: "btn btn-danger", type: "submit" }, "Delete") as HTMLButtonElement;
+        const deleteFiles = h("input", { type: "checkbox", id: "del-files" }) as HTMLInputElement;
+        const confirmBtn = h("button", { class: "btn btn-danger", type: "submit" }, "Delete permanently") as HTMLButtonElement;
         const cancelBtn = h("button", { class: "btn btn-ghost", type: "button" }, "Cancel");
         const form = h("form", { novalidate: true },
-          h("p", { class: "muted", style: "margin-bottom:18px" },
-            "Stops watching. Backup files in your bucket are kept."),
+          h("p", { class: "muted", style: "margin-bottom:12px" },
+            "This permanently deletes the database from Sintry, its backup history and queued jobs. It cannot be undone. To only stop backups, use Pause watching instead."),
+          h("label", { style: "display:flex;gap:10px;align-items:flex-start;margin-bottom:18px" },
+            deleteFiles, h("span", {}, "Also delete the encrypted backup files from storage. Leave unchecked to keep them in your bucket.")),
           field(`Type \u201c${db.name}\u201d to confirm`, typed),
           h("div", { class: "sheet-actions" }, cancelBtn, confirmBtn));
         const close = openSheet({ title: "Delete database", body: form, variant: "modal", invoker });
@@ -323,7 +327,7 @@ function openDbMenu(db: Database, invoker: HTMLButtonElement, ctx: Ctx): void {
           if (typed.value.trim() !== db.name) { toast("Typed name does not match.", "error"); typed.focus(); return; }
           busyButton(confirmBtn, true, "Deleting…");
           try {
-            const result = await api.deleteDatabase(db.id);
+            const result = await api.deleteDatabase(db.id, deleteFiles.checked);
             apiCache.invalidate("databases");
             close();
             toast(result.message ?? "Database deleted.");

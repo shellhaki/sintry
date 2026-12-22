@@ -132,7 +132,7 @@ function backupsTab(
       ...(backup.status !== "succeeded" || !ownerOnly
         ? { disabled: true, title: ownerOnly ? "" : "Only the workspace owner can download backups." }
         : {}) }, "Download") as HTMLButtonElement;
-    const restoreBtn = h("button", { class: "btn btn-ghost btn-small", type: "button",
+    const restoreBtn = h("button", { class: "btn btn-primary btn-small", type: "button",
       ...(backup.status !== "succeeded" || !ownerOnly
         ? { disabled: true, title: ownerOnly ? "" : "Only the workspace owner can restore backups." }
         : {}) }, "Restore") as HTMLButtonElement;
@@ -298,7 +298,7 @@ function settingsTab(db: Database, ctx: Ctx): HTMLElement {
     db.status === "paused" ? "Resume watching" : "Pause watching") as HTMLButtonElement;
   const deleteBtn = h("button", { class: "btn btn-danger", type: "button",
     ...(isOwner ? {} : { disabled: true, title: "Only the workspace owner can delete a database." }) },
-    "Stop watching and delete") as HTMLButtonElement;
+    "Delete database permanently") as HTMLButtonElement;
 
   const renameBtn = h("button", { class: "btn btn-ghost btn-small", type: "button",
     ...(canManage ? {} : { disabled: true, title: "Only workspace owners and admins can rename." }) },
@@ -334,10 +334,13 @@ function settingsTab(db: Database, ctx: Ctx): HTMLElement {
 
   deleteBtn.addEventListener("click", () => {
     const typed = textInput({ id: "del-confirm", autocomplete: "off", placeholder: db.name });
-    const confirmBtn = h("button", { class: "btn btn-danger", type: "submit" }, "Delete") as HTMLButtonElement;
+    const deleteFiles = h("input", { type: "checkbox", id: "del-files" }) as HTMLInputElement;
+    const confirmBtn = h("button", { class: "btn btn-danger", type: "submit" }, "Delete permanently") as HTMLButtonElement;
     const form = h("form", { class: "dialog-body", novalidate: true },
-      h("p", { class: "muted", style: "margin-bottom:18px" },
-        "Stops watching. Backup files in your bucket are kept."),
+      h("p", { class: "muted", style: "margin-bottom:12px" },
+        "This permanently deletes the database from Sintry, its backup history and queued jobs. It cannot be undone. To only stop backups, use Pause watching instead."),
+      h("label", { style: "display:flex;gap:10px;align-items:flex-start;margin-bottom:18px" },
+        deleteFiles, h("span", {}, "Also delete the encrypted backup files from storage. Leave unchecked to keep them in your bucket.")),
       field(`Type “${db.name}” to confirm`, typed),
       h("div", { class: "dialog-actions" }, confirmBtn),
     );
@@ -347,7 +350,8 @@ function settingsTab(db: Database, ctx: Ctx): HTMLElement {
       if (typed.value.trim() !== db.name) { toast("Typed name does not match.", "error"); typed.focus(); return; }
       busyButton(confirmBtn, true, "Deleting…");
       try {
-        const result = await api.deleteDatabase(db.id);
+        const result = await api.deleteDatabase(db.id, deleteFiles.checked);
+        apiCache.invalidate("databases");
         close();
         toast(result.message ?? "Database deleted.");
         navigate("#/databases");
@@ -375,7 +379,11 @@ function settingsTab(db: Database, ctx: Ctx): HTMLElement {
         db.status === "paused"
           ? "Paused: no scheduled backups, no alerts about overdue copies."
           : `Backing up ${formatInterval(db.intervalMinutes)}, verifying each copy, alerting on failure.`),
-      h("div", { style: "display:flex;gap:10px;flex-wrap:wrap" }, pauseBtn, deleteBtn),
+      h("div", { style: "display:flex;gap:10px;flex-wrap:wrap" }, pauseBtn),
+      h("h3", { class: "section-title", style: "margin:28px 0 12px" }, "Danger zone"),
+      h("p", { class: "muted", style: "margin-bottom:18px" },
+        "Delete removes this database and its backup history from Sintry permanently. Pause only stops new backups."),
+      deleteBtn,
     ),
   );
 }
@@ -393,6 +401,14 @@ export function databaseScreen(ctx: Ctx, id: string, initialTab?: "settings"): H
         } catch (error) { toast(errText(error), "error"); busyButton(backupBtn, false); }
       });
 
+      const latestRestorable = backupsResult.backups.find((b) => b.status === "succeeded");
+      const restoreLatestBtn = h("button", { class: "btn btn-ghost", type: "button",
+        ...(!latestRestorable || !roleAtLeast(ctx.me, "owner")
+          ? { disabled: true, title: !latestRestorable ? "No successful backup to restore yet." : "Only the workspace owner can restore backups." }
+          : {}) }, "Restore latest backup") as HTMLButtonElement;
+      restoreLatestBtn.addEventListener("click", () => {
+        if (latestRestorable) restoreDialog(latestRestorable, db, restoreLatestBtn);
+      });
       const tabNames = ["Backups", "Verification", "Policy", "Settings"] as const;
       const tabBar = h("div", { class: "tabs", role: "tablist", "aria-label": "Database sections" });
       const tabBody = h("div", { role: "tabpanel" });
@@ -436,7 +452,7 @@ export function databaseScreen(ctx: Ctx, id: string, initialTab?: "settings"): H
               h("h1", { class: "page-title" }, db.name), healthBadge(db.health)),
             h("p", { class: "page-sub" },
               `${db.provider}${db.postgresVersion ? ` · Postgres ${db.postgresVersion}` : ""} · ${formatInterval(db.intervalMinutes)} · encrypted copies, restore-tested`)),
-          backupBtn),
+          h("div", { style: "display:flex;gap:10px;flex-wrap:wrap" }, restoreLatestBtn, backupBtn)),
         summary, tabBar, tabBody,
       );
       renderTab(initialTab === "settings" ? "Settings" : "Backups");
