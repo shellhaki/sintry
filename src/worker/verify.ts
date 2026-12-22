@@ -1,7 +1,8 @@
 import { SintryError, type Job, type SchemaFingerprint } from "../contracts.ts";
 import { dispatchAlert, resolveAlert } from "./alerts.ts";
 import { downloadDecrypted, manifestOf, storageForBackup } from "./download.ts";
-import { probeScratchDefault, resetScratchDefault } from "./probe.ts";
+import { probeScratchDefault, probeServerVersionDefault, resetScratchDefault } from "./probe.ts";
+import { pgRestoreBinary } from "./pgtools.ts";
 import { decryptString } from "../crypto/index.ts";
 import {
   collectStreamText,
@@ -164,7 +165,12 @@ export async function runVerifyJob(
     const download = await downloadDecrypted(deps, storage, manifest);
     const { args, env: childEnv } = pgArgsAndEnv(scratchParts);
     const spawnFn = deps.spawnFn ?? defaultSpawn;
-    const proc = spawnFn(["pg_restore", "--no-owner", "--no-privileges", ...args], {
+    const scratchVersion = await (deps.probeServerVersion ?? probeServerVersionDefault)(
+      env.SCRATCH_DATABASE_URL,
+    ).catch(() => undefined);
+    const proc = spawnFn(
+      [pgRestoreBinary(manifest.postgresVersion, scratchVersion), "--no-owner", "--no-privileges", ...args],
+      {
       env: childEnv,
     });
     const stderrPromise = collectStreamText(proc.stderr);

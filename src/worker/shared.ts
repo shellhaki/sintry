@@ -123,6 +123,7 @@ export interface WorkerDeps {
   spawnFn?: SpawnFn | undefined;
   probeSource?: ProbeSource | undefined;
   probeScratch?: ProbeScratch | undefined;
+  probeServerVersion?: ((connectionString: string) => Promise<string>) | undefined;
   resetScratch?: ResetScratch | undefined;
   fetchFn?: FetchFn | undefined;
   /** Injectable clock for tests. */

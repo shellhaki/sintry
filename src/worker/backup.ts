@@ -13,6 +13,7 @@ import {
 import { enqueueIfAbsent } from "../queue/index.ts";
 import { dispatchAlert, resolveAlert } from "./alerts.ts";
 import { probeSourceDefault } from "./probe.ts";
+import { pgDumpBinary } from "./pgtools.ts";
 import {
   collectStreamText,
   countingTransform,
@@ -110,7 +111,7 @@ export async function runBackupJob(
     const { args, env: childEnv } = pgArgsAndEnv(parts);
     const spawnFn = deps.spawnFn ?? defaultSpawn;
     const proc = spawnFn(
-      ["pg_dump", "--format=custom", "--no-owner", "--no-privileges", ...args],
+      [pgDumpBinary(postgresVersion), "--format=custom", "--no-owner", "--no-privileges", ...args],
       { env: childEnv },
     );
     const stderrPromise = collectStreamText(proc.stderr);

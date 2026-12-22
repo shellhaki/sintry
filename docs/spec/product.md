@@ -71,7 +71,7 @@ The MVP delivers scheduled, encrypted, verified Postgres backups with alerts, an
 
 | Area | In the MVP | Later |
 |---|---|---|
-| Databases | Postgres 14–17 on Neon, Supabase, generic hosts | MySQL, MongoDB |
+| Databases | Postgres 14–19 on Neon, Supabase, generic hosts | MySQL, MongoDB |
 | Backup method | Scheduled `pg_dump`, interval from 15 minutes | Logical-replication change stream, PITR |
 | Storage | Sintry-managed bucket or customer's S3-compatible bucket | Multi-region copies |
 | Verification | Scratch restore and basic checks | Custom SQL checks per database |

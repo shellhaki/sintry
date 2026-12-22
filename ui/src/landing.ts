@@ -210,7 +210,7 @@ const CODE_TABS: Array<{ label: string; lines: string[]; note: string }> = [
       "GRANT pg_read_all_data TO sintry_reader;",
       "-- public TCP proxy connection string:",
       "postgres://sintry_reader:••••@proxy.rlwy.net:12345/railway?sslmode=require"] },
-  { label: "Any Postgres", note: "Postgres 14–17, TLS required, read-only role is enough.",
+  { label: "Any Postgres", note: "Postgres 14–19, TLS required, read-only role is enough.",
     lines: ["CREATE ROLE sintry_reader LOGIN PASSWORD '••••••••';",
       "GRANT pg_read_all_data TO sintry_reader;",
       "-- any reachable host:",
@@ -331,7 +331,7 @@ export function landingScreen({ signedIn = false, onConnect }: { signedIn?: bool
       "Direct or session-mode pooler on 5432 — and a clear note that Storage files are not part of a database backup.",
       "Supabase guide", true],
     ["Railway TCP proxy", "Proxy endpoints checked, TLS required, dump load-guarded.", "Railway guide", false],
-    ["Any Postgres 14–17", "One connection string and a read-only role. No agent to install.", "Generic guide", false],
+    ["Any Postgres 14–19", "One connection string and a read-only role. No agent to install.", "Generic guide", false],
     ["Bring your own bucket", "S3-compatible storage with write-only credentials and a write test.", "Storage guide", false],
     ["Restore to a new database", "Download the encrypted copy, or restore it somewhere brand-new.", "Restore guide", false],
   ];
@@ -407,7 +407,7 @@ export function landingScreen({ signedIn = false, onConnect }: { signedIn?: bool
               h("b", {}, "your own bucket"), ", ",
               h("b", {}, "retention rings"), " and ",
               h("b", {}, "loud alerts"),
-              " — for Neon, Supabase, Railway and any Postgres 14–17."),
+              " — for Neon, Supabase, Railway and any Postgres 14–19."),
             h("div", { class: "sb-hero-actions" },
               primary("Connect a database"),
               secondary("See how verification works", "product")))),
@@ -441,7 +441,7 @@ export function landingScreen({ signedIn = false, onConnect }: { signedIn?: bool
           h("p", { class: "sb-logos-label" }, "Works with the Postgres you already run"),
           h("div", { class: "sb-logo-band" },
             ...([["neon", "Neon"], ["supabase", "Supabase"], ["railway", "Railway"],
-                 ["postgresql", "PostgreSQL 14–17"]] as Array<[string, string]>)
+                 ["postgresql", "PostgreSQL 14–19"]] as Array<[string, string]>)
               .map(([file, name]) => h("span", { class: "sb-logo-cell" },
                 h("img", { src: `/assets/${file}.svg`, alt: "", "aria-hidden": "true" }), name)),
             h("span", { class: "sb-logo-cell" }, icon("storage", 20), "S3-compatible"),
@@ -532,7 +532,7 @@ export function landingScreen({ signedIn = false, onConnect }: { signedIn?: bool
               ["Where do my backups live?",
                 "In S3-compatible storage you control — bring your own bucket, or use Sintry-managed storage. Copies are encrypted with AES-256-GCM before they leave the worker."],
               ["Which Postgres hosts work?",
-                "Neon, Supabase, Railway, and any Postgres 14–17 reachable with a connection string. Provider gotchas are checked in plain words before the first backup."],
+                "Neon, Supabase, Railway, and any Postgres 14–19 reachable with a connection string. Provider gotchas are checked in plain words before the first backup."],
               ["What access does Sintry need?",
                 "A read-only role is enough; the exact SQL is above. Connection strings are envelope-encrypted and never shown again after you save them."],
             ] as Array<[string, string]>).map(([q, a]) =>

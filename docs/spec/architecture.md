@@ -117,6 +117,6 @@ for that database; see [security.md](security.md) and the risk notes in
 ## Verification placement
 
 Verification is a separate job from backup, queued when a backup completes. A verification
-worker starts a throwaway Postgres container matching the backup's major version (14–17),
+worker starts a throwaway Postgres container matching the backup's major version (14–19),
 restores into it, runs checks, and destroys the container and all decrypted data. Details in
 [backup-and-verification.md](backup-and-verification.md#verification).

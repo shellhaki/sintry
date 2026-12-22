@@ -139,3 +139,14 @@ export async function resetScratchDefault(connectionString: string): Promise<voi
 function quoteIdent(name: string): string {
   return `"${name.replaceAll('"', '""')}"`;
 }
+
+/** Server version string of any Postgres, for pg tool selection. */
+export async function probeServerVersionDefault(connectionString: string): Promise<string> {
+  const sql = connect(connectionString, true);
+  try {
+    const rows = await sql<{ server_version: string }[]>`SELECT current_setting('server_version') AS server_version`;
+    return rows[0]?.server_version.split(" ")[0] ?? "";
+  } finally {
+    await sql.end({ timeout: 5 });
+  }
+}

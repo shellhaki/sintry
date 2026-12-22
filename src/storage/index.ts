@@ -272,10 +272,17 @@ export class S3Storage {
     const signature = await this.signature(canonicalRequest, amzDate, dateStamp);
     const scope = `${dateStamp}/${this.region}/s3/aws4_request`;
 
+    // Per-request timeout via AbortController, NOT AbortSignal.timeout:
+    // timeout signal + redirect:"manual" makes fetch throw in Cloudflare
+    // Workers (verified live against R2, 2026-12-22), which surfaced as
+    // "could not reach the storage endpoint" on the write test while the
+    // same code passed from the backup worker. Manual redirects stay as
+    // the SSRF bounce guard.
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 120_000);
     const init: RequestInit = {
       method: options.method,
-      // Per-request timeout + no redirect following (SSRF bounce guard).
-      signal: AbortSignal.timeout(120_000),
+      signal: controller.signal,
       redirect: "manual",
       headers: {
         authorization:
@@ -293,6 +300,8 @@ export class S3Storage {
       return await this.fetchFn(url.toString(), init);
     } catch {
       throw storageError("Storage request failed: could not reach the storage endpoint.");
+    } finally {
+      clearTimeout(timer);
     }
   }
 

@@ -919,7 +919,7 @@ export function integrationsScreen(ctx: Ctx): HTMLElement {
         "Storage files are not part of a database backup — back those up separately."] },
     { name: "Railway", line: "Use the public TCP proxy connection string.",
       points: ["Sintry checks the proxy host and port before the first dump."] },
-    { name: "Any Postgres 14–17", line: "Reachable host, TLS required.",
+    { name: "Any Postgres 14–19", line: "Reachable host, TLS required.",
       points: ["Allowlist Sintry's egress IPs if your provider firewalls by IP.",
         "The dump tool version is matched to your server major version."] },
   ];

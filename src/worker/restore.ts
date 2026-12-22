@@ -1,5 +1,7 @@
 import { SintryError, type Job } from "../contracts.ts";
 import { decryptString } from "../crypto/index.ts";
+import { probeServerVersionDefault } from "./probe.ts";
+import { pgRestoreBinary } from "./pgtools.ts";
 import {
   downloadDecrypted,
   manifestOf,
@@ -71,9 +73,12 @@ export async function runRestoreJob(
     const download = await downloadDecrypted(deps, storage, manifest);
     const { args, env: childEnv } = pgArgsAndEnv(parts);
     const spawnFn = deps.spawnFn ?? defaultSpawn;
+    const targetVersion = await (deps.probeServerVersion ?? probeServerVersionDefault)(
+      targetConnectionString,
+    ).catch(() => undefined);
     const proc = spawnFn(
       [
-        "pg_restore",
+        pgRestoreBinary(manifest.postgresVersion, targetVersion),
         "--no-owner",
         "--no-privileges",
         "--clean",

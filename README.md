@@ -69,7 +69,7 @@ flowchart LR
 
 ## MVP scope
 
-Postgres 14–17 only. Scheduled `pg_dump` backups from 15-minute intervals, Sintry-managed or
+Postgres 14–19 only. Scheduled `pg_dump` backups from 15-minute intervals, Sintry-managed or
 bring-your-own S3-compatible storage, scratch-restore verification, email and webhook alerts, and
 download or restore into a new database.
 

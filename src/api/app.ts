@@ -1911,11 +1911,15 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
     const storage = await storageFor(target);
     try {
       await storage.testWrite();
-    } catch {
+    } catch (err) {
       await audit(c, "storage.test_failed", "storage_target", target.id, {});
+      // Surface the provider status/code (never credentials or bodies) so
+      // the failure is diagnosable instead of a generic bucket message.
+      const detail =
+        err instanceof SintryError && err.code === "storage_error" ? ` ${err.message}` : "";
       throw new SintryError(
         "storage_test_failed",
-        "Sintry could not write to that bucket. Check the endpoint, bucket name and credentials, and that the credentials may write objects.",
+        `Sintry could not write to that bucket.${detail} Check the endpoint, bucket name and credentials, and that the credentials may write objects.`,
         502,
       );
     }
