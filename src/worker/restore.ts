@@ -54,6 +54,43 @@ export async function runRestoreJob(
       "Restore job payload is missing the encrypted target connection string.",
     );
   }
+  // Safety gate: a restore that overwrites its source waits for the
+  // pre-restore snapshot. If that snapshot failed, the destructive
+  // restore is blocked (permanent) unless the owner explicitly skipped
+  // the safety backup at request time.
+  if (job.payload.safetyBackupId && !job.payload.skipSafetyBackup) {
+    const deadline = Date.now() + 25 * 60 * 1000;
+    for (;;) {
+      const rows = await db.query<{ status: string; error: string | null }>(
+        `SELECT status, error FROM backups WHERE id = $1`,
+        [job.payload.safetyBackupId],
+      );
+      const safety = rows[0];
+      if (!safety) {
+        throw new SintryError(
+          "safety_backup_failed",
+          "The pre-restore safety backup is missing, so the restore was blocked. Take a backup first, or explicitly skip the safety backup.",
+          409,
+        );
+      }
+      if (safety.status === "succeeded") break;
+      if (safety.status === "failed" || safety.status === "pruned") {
+        throw new SintryError(
+          "safety_backup_failed",
+          `The pre-restore safety backup failed (${safety.error ?? "unknown error"}), so the restore was blocked and nothing was overwritten. Fix the backup, or explicitly skip the safety backup.`,
+          409,
+        );
+      }
+      if (Date.now() > deadline) {
+        throw new SintryError(
+          "safety_backup_pending",
+          "The pre-restore safety backup is still running; the restore will retry.",
+          409,
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5000));
+    }
+  }
   const backup = await loadBackup(db, backupId);
   const manifest = manifestOf(backup);
   const targetConnectionString = await decryptString(

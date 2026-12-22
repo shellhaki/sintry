@@ -264,7 +264,7 @@ class FakeDb implements Db {
       );
       return [{ count: rows.length }];
     }
-    if (/^SELECT id FROM jobs/i.test(sql) && /payload ->>/i.test(sql)) {
+    if (/^SELECT id(, payload)? FROM jobs/i.test(sql) && /payload ->>/i.test(sql)) {
       const rows = (t.jobs ?? []).filter(
         (j) => j.kind === params[0] &&
           (j.status === "queued" || j.status === "running") &&
@@ -272,7 +272,7 @@ class FakeDb implements Db {
       );
       return rows.slice(0, 1);
     }
-    if (/FROM jobs j/i.test(sql)) {
+    if (/FROM jobs j LEFT JOIN/i.test(sql)) {
       const job = (t.jobs ?? []).find((j) => j.id === params[0]);
       if (!job) return [];
       const payload = rec(job.payload);
@@ -393,7 +393,19 @@ class FakeDb implements Db {
           String(r.created_at) < String(params[2]) ||
           (String(r.created_at) === String(params[2]) && String(r.id) < String(params[3])));
       }
-      return rows.slice(0, Number(params[4] ?? 100));
+      return rows.slice(0, Number(params[4] ?? 100)).map((r) => {
+        const verifications = [...(t.verifications ?? [])]
+          .filter((v) => v.backup_id === r.id)
+          .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+        return {
+          ...r,
+          verification_status: verifications[0]?.status ?? null,
+          verify_active: (t.jobs ?? []).some(
+            (j) => j.kind === "verify" &&
+              (j.status === "queued" || j.status === "running") &&
+              rec(j.payload).backupId === r.id),
+        };
+      });
     }
     if (/FROM backups b JOIN databases d/i.test(sql) && /b\.id = \$1/i.test(sql)) {
       const backup = (t.backups ?? []).find((r) => r.id === params[0]);
@@ -901,6 +913,12 @@ describe("databases", () => {
     expect(reply.body.status).toBe("queued");
     // The first backup from connect is still queued: deduped, not duplicated.
     expect(reply.body.deduped).toBe(true);
+    expect(typeof reply.body.backupId).toBe("string");
+    const listed = await call(h, "GET", `/v1/databases/${id}/backups`, { cookie });
+    expect(arr(listed.body.backups)).toHaveLength(1);
+    expect(arr(listed.body.backups)[0]?.id).toBe(reply.body.backupId);
+    expect(arr(listed.body.backups)[0]?.status).toBe("queued");
+    expect(arr(listed.body.backups)[0]?.stage).toBe("queued");
     const jobs = (h.db.tables.jobs ?? []).filter((j) => j.kind === "backup");
     expect(jobs).toHaveLength(1);
     expect(jobs[0]?.id).toBe(reply.body.jobId);
@@ -1102,8 +1120,10 @@ describe("backups", () => {
 
     const history = await call(h, "GET", `/v1/databases/${databaseId}/backups`, { cookie });
     expect(history.status).toBe(200);
-    expect(arr(history.body.backups)).toHaveLength(1);
-    expect(arr(history.body.backups)[0]?.status).toBe("succeeded");
+    // Seeded succeeded backup + the queued first backup from connect.
+    expect(arr(history.body.backups)).toHaveLength(2);
+    const succeeded = arr(history.body.backups).find((b) => b.status === "succeeded");
+    expect(succeeded?.stage).toBe("verified");
 
     const detail = await call(h, "GET", `/v1/backups/${String(backup.id)}`, { cookie });
     expect(detail.status).toBe(200);
@@ -1181,11 +1201,46 @@ describe("backups", () => {
     expect(unconfirmed.status).toBe(400);
     expect(rec(unconfirmed.body.error).code).toBe("restore_confirmation_required");
 
+    if (job) job.status = "succeeded";
     const confirmed = await call(h, "POST", `/v1/backups/${String(backup.id)}/restore`, {
       cookie,
       body: { targetConnectionString: sourceTarget, confirmDatabaseName: "neondb" },
     });
     expect(confirmed.status).toBe(202);
+    // Restoring over the source first queues a labeled pre-restore safety
+    // backup, and the restore job carries it so the worker can block if
+    // the safety backup fails.
+    expect(typeof confirmed.body.safetyBackupId).toBe("string");
+    const safety = (h.db.tables.backups ?? []).find((b) => b.id === confirmed.body.safetyBackupId);
+    expect(safety?.kind).toBe("pre_restore");
+    expect(String(safety?.label)).toContain("Pre-restore");
+    const restoreJobs = (h.db.tables.jobs ?? []).filter((j) => j.kind === "restore");
+    expect(rec(restoreJobs.at(-1)?.payload).safetyBackupId).toBe(confirmed.body.safetyBackupId);
+  });
+
+  test("rollback to a restore point needs typed name and queues safety snapshot", async () => {
+    const h = makeHarness();
+    const { cookie, org } = await signIn(h, "ada@example.com");
+    const created = await createDatabase(h, cookie);
+    const backup = seedBackup(h, String(created.body.id), String(org.id));
+
+    const unconfirmed = await call(h, "POST", `/v1/backups/${String(backup.id)}/rollback`, {
+      cookie, body: {},
+    });
+    expect(unconfirmed.status).toBe(400);
+
+    const reply = await call(h, "POST", `/v1/backups/${String(backup.id)}/rollback`, {
+      cookie, body: { confirmDatabaseName: "Production" },
+    });
+    expect(reply.status).toBe(202);
+    expect(typeof reply.body.safetyBackupId).toBe("string");
+    const job = (h.db.tables.jobs ?? []).find((j) => j.kind === "restore");
+    expect(rec(job?.payload).backupId).toBe(backup.id);
+    expect(rec(job?.payload).safetyBackupId).toBe(reply.body.safetyBackupId);
+    // Target is the stored source connection, encrypted, never plaintext.
+    const encrypted = String(rec(job?.payload).targetConnectionStringEncrypted);
+    expect(encrypted).not.toContain("customer-db-password");
+    expect(await decryptString(MASTER_KEY, encrypted)).toContain("neon.tech");
   });
 });
 

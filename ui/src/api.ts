@@ -38,6 +38,8 @@ export interface Backup {
   finishedAt: string | null; sizeBytes: number | null; sha256: string | null;
   manifest: Manifest | null; error: string | null;
   databaseName?: string | null;
+  stage?: string; verificationStatus?: string | null;
+  kind?: string; label?: string | null; createdAt?: string | null;
 }
 export interface VerificationCheck { passed?: boolean; [key: string]: unknown }
 export interface Verification {
@@ -140,7 +142,7 @@ export const api = {
     request<{ id: string; deleted: boolean; backupsRemoved?: number; message?: string }>(
       `/v1/databases/${encodeURIComponent(id)}${deleteBackupFiles ? "?deleteBackupFiles=true" : ""}`,
       { method: "DELETE" }),
-  backupNow: (id: string) => post<{ jobId: string; status: string }>(`/v1/databases/${encodeURIComponent(id)}/backup-now`),
+  backupNow: (id: string) => post<{ jobId: string; backupId: string | null; status: string; deduped: boolean }>(`/v1/databases/${encodeURIComponent(id)}/backup-now`),
   backups: (id: string, cursor?: string) =>
     request<{ backups: Backup[]; nextCursor: string | null }>(
       `/v1/databases/${encodeURIComponent(id)}/backups${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`),
@@ -158,8 +160,10 @@ export const api = {
     request<{ verifications: Verification[] }>(`/v1/backups/${encodeURIComponent(backupId)}/verifications`),
   download: (backupId: string) =>
     post<{ url: string; expiresInSeconds: number }>(`/v1/backups/${encodeURIComponent(backupId)}/download`),
-  restore: (backupId: string, data: { targetConnectionString: string; confirmDatabaseName?: string }) =>
-    post<{ jobId: string; status: string; warnings: string[] }>(`/v1/backups/${encodeURIComponent(backupId)}/restore`, data),
+  restore: (backupId: string, data: { targetConnectionString: string; confirmDatabaseName?: string; skipSafetyBackup?: boolean }) =>
+    post<{ jobId: string; status: string; warnings: string[]; safetyBackupId: string | null }>(`/v1/backups/${encodeURIComponent(backupId)}/restore`, data),
+  rollback: (backupId: string, data: { confirmDatabaseName?: string; skipSafetyBackup?: boolean }) =>
+    post<{ jobId: string; status: string; warnings: string[]; safetyBackupId: string | null }>(`/v1/backups/${encodeURIComponent(backupId)}/rollback`, data),
   alerts: () => request<{ alerts: Alert[]; nextCursor: string | null }>("/v1/alerts"),
   ackAlert: (id: string) => post<Alert>(`/v1/alerts/${encodeURIComponent(id)}/ack`),
   resolveAlert: (id: string) => post<Alert>(`/v1/alerts/${encodeURIComponent(id)}/resolve`),

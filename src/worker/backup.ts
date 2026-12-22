@@ -84,13 +84,31 @@ export async function runBackupJob(
   const secrets = [connectionString, parts.password];
 
   const startedAt = depsNow(deps);
-  const inserted = await db.query<IdRow>(
-    `INSERT INTO backups (org_id, database_id, storage_target_id, status, started_at)
-     VALUES ($1, $2, $3, 'running', $4)
-     RETURNING id`,
-    [database.org_id, database.id, database.storage_target_id, startedAt.toISOString()],
-  );
-  const backupId = inserted[0]?.id;
+  // Manual/connect backups already have a visible 'queued' row (created by
+  // the API when the user clicked); update that same row so progress is
+  // continuous. Scheduled jobs without a row insert one here. Retries
+  // re-open the same row instead of leaving a stale failed copy behind.
+  let backupId = job.payload.backupId ?? null;
+  if (backupId) {
+    const claimed = await db.query<IdRow>(
+      `UPDATE backups
+          SET status = 'running', started_at = $3, finished_at = NULL, error = NULL,
+              storage_target_id = $4
+        WHERE id = $1 AND database_id = $2
+        RETURNING id`,
+      [backupId, database.id, startedAt.toISOString(), database.storage_target_id],
+    );
+    if (!claimed[0]) backupId = null;
+  }
+  if (!backupId) {
+    const inserted = await db.query<IdRow>(
+      `INSERT INTO backups (org_id, database_id, storage_target_id, status, started_at)
+       VALUES ($1, $2, $3, 'running', $4)
+       RETURNING id`,
+      [database.org_id, database.id, database.storage_target_id, startedAt.toISOString()],
+    );
+    backupId = inserted[0]?.id ?? null;
+  }
   if (!backupId) {
     throw new SintryError("backup_insert_failed", "Backup row insert returned no id.", 500);
   }

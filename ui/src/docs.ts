@@ -120,7 +120,7 @@ export const DOC_PAGES: DocPage[] = [
         "Schema fingerprint (tables / indexes / sequences / rows) is recorded as proof.",
         "A failed proof marks the database failing and pages you — it never shows as healthy.",
       ]},
-      { kind: "p", text: "Open any backup in the dashboard to see its proof, download the encrypted copy, or restore it to a new database." },
+      { kind: "p", text: "Open any backup in the dashboard to see its proof, download the encrypted copy, restore it to a new database, or roll the source back to that restore point. Restoring or rolling back over the source first takes a labeled pre-restore safety backup; if it fails, the destructive restore is blocked. Restore points are discrete verified backups, not continuous point-in-time recovery." },
     ],
   },
   {
@@ -203,6 +203,7 @@ GET    /v1/backups/:id/verifications
 GET    /v1/backups/:id/manifest
 POST   /v1/backups/:id/download
 POST   /v1/backups/:id/restore
+POST   /v1/backups/:id/rollback
 GET    /v1/alerts
 POST   /v1/alerts/:id/ack           POST /v1/alerts/:id/resolve
 GET    /v1/webhooks                 POST /v1/webhooks

@@ -1,5 +1,5 @@
 import { hostname } from "node:os";
-import type { Job, JobKind } from "../contracts.ts";
+import { SintryError, type Job, type JobKind } from "../contracts.ts";
 import { createTcpDb } from "../db/index.ts";
 import { parseEnv } from "../env.ts";
 import {
@@ -135,7 +135,9 @@ export async function processJob(
     try {
       const { willRetry } = await fail(deps.db, job.id, message, {
         workerId,
-        permanent: isPermanentError(err) || job.kind === "restore",
+        permanent: isPermanentError(err) ||
+          (job.kind === "restore" &&
+            !(err instanceof SintryError && err.code === "safety_backup_pending")),
       });
       if (!willRetry && (job.kind === "backup" || job.kind === "verify")) {
         await alertExhaustedJob(deps, job, message);

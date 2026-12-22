@@ -9,11 +9,40 @@ function errText(error: unknown): string {
   return error instanceof Error ? error.message : "Something went wrong. Try again.";
 }
 
+export function stageOf(backup: Backup): string {
+  if (backup.stage) return backup.stage;
+  if (backup.status === "succeeded" && backup.verificationStatus === "passed") return "verified";
+  return backup.status;
+}
+export function isInProgress(backup: Backup): boolean {
+  return ["queued", "running", "verifying"].includes(stageOf(backup));
+}
+const STAGE_LABELS: Record<string, string> = {
+  queued: "Queued",
+  running: "Dumping & uploading",
+  verifying: "Verifying",
+  verified: "Verified restore point",
+  succeeded: "Succeeded",
+  failed: "Failed",
+  verification_failed: "Verification failed",
+  pruned: "Pruned",
+};
 function backupPill(backup: Backup): HTMLElement {
-  if (backup.status === "succeeded") return h("span", { class: "pill pill-ok" }, "succeeded");
-  if (backup.status === "failed") return h("span", { class: "pill pill-bad" }, "failed");
-  if (backup.status === "running") return h("span", { class: "pill pill-warn" }, "running");
-  return h("span", { class: "pill" }, backup.status);
+  const stage = stageOf(backup);
+  const cls = stage === "verified" || stage === "succeeded" ? "pill pill-ok"
+    : stage === "failed" || stage === "verification_failed" ? "pill pill-bad"
+    : isInProgress(backup) ? "pill pill-warn" : "pill";
+  return h("span", { class: cls, role: "status" }, STAGE_LABELS[stage] ?? stage);
+}
+function progressSteps(backup: Backup): HTMLElement | null {
+  const stage = stageOf(backup);
+  if (!isInProgress(backup) && stage !== "failed") return null;
+  const steps = ["Queued", "Dumping & uploading", "Verifying", "Verified"];
+  const active = stage === "queued" ? 0 : stage === "running" ? 1 : stage === "verifying" ? 2 : 1;
+  return h("div", { class: "backup-steps", "aria-label": `Backup progress: ${STAGE_LABELS[stage] ?? stage}` },
+    ...steps.map((label, i) =>
+      h("span", { class: `backup-step${stage === "failed" && i === active ? " is-failed" : i < active ? " is-done" : i === active ? " is-active" : ""}` },
+        h("span", { class: "backup-step-dot" }), label)));
 }
 
 function checkRows(verification: Verification): HTMLElement {
@@ -39,17 +68,22 @@ function checkRows(verification: Verification): HTMLElement {
     }));
 }
 
-function restoreDialog(backup: Backup, db: Database, invoker: HTMLElement): void {
+function restoreDialog(backup: Backup, db: Database, invoker: HTMLElement, onQueued?: () => void): void {
   const target = h("textarea", { id: "restore-target", class: "input input-mono", rows: 3, autocomplete: "off",
     spellcheck: "false", placeholder: "postgres://user:••••@host:5432/new-database?sslmode=require" }) as HTMLTextAreaElement;
   const confirm = textInput({ id: "restore-confirm", autocomplete: "off", placeholder: "Only needed when restoring over the source" });
   const errorBox = h("div", {});
+  const skipSafety = h("input", { type: "checkbox", id: "restore-skip-safety" }) as HTMLInputElement;
   const submit = h("button", { class: "btn btn-primary", type: "submit" }, "Queue restore") as HTMLButtonElement;
   const form = h("form", { class: "dialog-body", novalidate: true },
     h("p", { class: "muted", style: "margin-bottom:18px" },
       `Backup from ${absoluteTime(backup.finishedAt ?? backup.startedAt)} (${formatBytes(backup.sizeBytes)}). The target's contents are replaced.`),
     field("Target connection string", target, "Encrypted, never shown again."),
     field("Confirm database name", confirm, `Only when restoring over ${db.name} itself.`),
+    h("p", { class: "muted", style: "margin-bottom:12px" },
+      "Restoring over the source first takes a labeled pre-restore safety backup. If that safety backup fails, the restore is blocked and nothing is overwritten."),
+    h("label", { style: "display:flex;gap:10px;align-items:flex-start;margin-bottom:18px" },
+      skipSafety, h("span", {}, "Skip the safety backup (not recommended). I understand a mistaken restore may not be undoable.")),
     errorBox,
     h("div", { class: "dialog-actions" }, submit),
   );
@@ -68,12 +102,61 @@ function restoreDialog(backup: Backup, db: Database, invoker: HTMLElement): void
       const result = await api.restore(backup.id, {
         targetConnectionString: target.value.trim(),
         ...(confirm.value.trim() ? { confirmDatabaseName: confirm.value.trim() } : {}),
+        ...(skipSafety.checked ? { skipSafetyBackup: true } : {}),
       });
       target.value = "";
       close();
-      toast(result.warnings.length
-        ? `Restore queued. Heads up: ${result.warnings[0]}`
-        : "Restore queued. The worker decrypts, restores, and audits it.");
+      toast(result.safetyBackupId
+        ? "Safety backup queued first, then the restore. Watch both in the list."
+        : result.warnings.length
+          ? `Restore queued. Heads up: ${result.warnings[0]}`
+          : "Restore queued. The worker decrypts, restores, and audits it.");
+      onQueued?.();
+    } catch (error) {
+      errorBox.replaceChildren(h("div", { class: "notice notice-bad", role: "alert" }, h("p", {}, errText(error))));
+      busyButton(submit, false);
+    }
+  });
+}
+
+
+function rollbackDialog(backup: Backup, db: Database, invoker: HTMLElement, onQueued?: () => void): void {
+  const confirm = textInput({ id: "rollback-confirm", autocomplete: "off", placeholder: db.name });
+  const skipSafety = h("input", { type: "checkbox", id: "rollback-skip-safety" }) as HTMLInputElement;
+  const errorBox = h("div", {});
+  const submit = h("button", { class: "btn btn-primary", type: "submit" }, "Roll back") as HTMLButtonElement;
+  const form = h("form", { class: "dialog-body", novalidate: true },
+    h("p", { class: "muted", style: "margin-bottom:12px" },
+      `Roll ${db.name} back to the restore point from ${absoluteTime(backup.finishedAt ?? backup.startedAt)} (${formatBytes(backup.sizeBytes)}). Current contents are replaced.`),
+    h("p", { class: "muted", style: "margin-bottom:12px" },
+      "First, Sintry takes a labeled pre-restore safety backup of the current state, so this rollback can itself be undone. If the safety backup fails, the rollback is blocked. Restore points are discrete backups, not continuous point-in-time recovery."),
+    field(`Type "${db.name}" to confirm`, confirm),
+    h("label", { style: "display:flex;gap:10px;align-items:flex-start;margin-bottom:18px" },
+      skipSafety, h("span", {}, "Skip the safety backup (not recommended).")),
+    errorBox,
+    h("div", { class: "dialog-actions" }, submit),
+  );
+  const close = openDialog("Roll back to restore point", form, invoker);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    errorBox.replaceChildren();
+    if (confirm.value.trim() !== db.name) {
+      errorBox.replaceChildren(h("div", { class: "notice notice-bad", role: "alert" },
+        h("p", {}, `Type ${db.name} to confirm the rollback.`)));
+      confirm.focus();
+      return;
+    }
+    busyButton(submit, true, "Queueing\u2026");
+    try {
+      const result = await api.rollback(backup.id, {
+        confirmDatabaseName: confirm.value.trim(),
+        ...(skipSafety.checked ? { skipSafetyBackup: true } : {}),
+      });
+      close();
+      toast(result.safetyBackupId
+        ? "Safety backup queued first, then the rollback. Watch both in the list."
+        : "Rollback queued.");
+      onQueued?.();
     } catch (error) {
       errorBox.replaceChildren(h("div", { class: "notice notice-bad", role: "alert" }, h("p", {}, errText(error))));
       busyButton(submit, false);
@@ -112,46 +195,79 @@ async function toggleVerifications(row: HTMLElement, backup: Backup): Promise<vo
   }
 }
 
+interface BackupActions {
+  onBackupNow: (btn: HTMLButtonElement) => void;
+  onQueued: () => void;
+  busy: boolean;
+}
+
 function backupsTab(
   db: Database,
   backups: Backup[],
   ctx: Ctx,
   nextCursor: string | null,
+  actions: BackupActions,
 ): HTMLElement {
+  const backupBtn = h("button", { class: "btn btn-primary btn-small", type: "button",
+    ...(actions.busy || db.status === "paused" ? { disabled: true } : {}) },
+    actions.busy ? "Backup in progress…" : "Back up now") as HTMLButtonElement;
+  backupBtn.addEventListener("click", () => actions.onBackupNow(backupBtn));
+  const header = h("div", { style: "display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap;margin-bottom:14px" },
+    h("div", {},
+      h("h3", { class: "section-title" }, "Restore points"),
+      h("p", { class: "muted", style: "margin-top:4px;max-width:640px" },
+        "Each verified backup is a restore point you can roll back to. Pre-restore safety snapshots are labeled. These are discrete backup points, not continuous point-in-time recovery.")),
+    backupBtn);
   if (backups.length === 0) {
-    return emptyState("No backups yet",
-      db.health === "paused"
-        ? "Watching is paused, so no new backups are being taken."
-        : "The first backup is queued. It appears here with its verification proof as soon as the worker finishes.");
+    return h("div", {}, header, emptyState("No backups yet",
+      db.status === "paused"
+        ? "Watching is paused, so no new backups are being taken. Resume watching, then back up."
+        : "Click Back up now. The backup appears here immediately and shows its progress until it is verified."));
   }
   const rowFor = (backup: Backup) => {
+    const stage = stageOf(backup);
     const verifyBtn = h("button", { class: "btn btn-ghost btn-small", type: "button",
       "aria-label": `Verification proof for backup ${shortId(backup.id)}` }, "Proof");
     const ownerOnly = roleAtLeast(ctx.me, "owner");
+    const restorable = backup.status === "succeeded";
     const downloadBtn = h("button", { class: "btn btn-ghost btn-small", type: "button",
-      ...(backup.status !== "succeeded" || !ownerOnly
-        ? { disabled: true, title: ownerOnly ? "" : "Only the workspace owner can download backups." }
+      ...(!restorable || !ownerOnly
+        ? { disabled: true, title: ownerOnly ? "Available when the backup succeeds." : "Only the workspace owner can download backups." }
         : {}) }, "Download") as HTMLButtonElement;
-    const restoreBtn = h("button", { class: "btn btn-primary btn-small", type: "button",
-      ...(backup.status !== "succeeded" || !ownerOnly
-        ? { disabled: true, title: ownerOnly ? "" : "Only the workspace owner can restore backups." }
+    const restoreBtn = h("button", { class: "btn btn-ghost btn-small", type: "button",
+      ...(!restorable || !ownerOnly
+        ? { disabled: true, title: ownerOnly ? "Available when the backup succeeds." : "Only the workspace owner can restore backups." }
         : {}) }, "Restore") as HTMLButtonElement;
+    const rollbackBtn = h("button", { class: "btn btn-primary btn-small", type: "button",
+      ...(!restorable || !ownerOnly
+        ? { disabled: true, title: ownerOnly ? "Available when the backup succeeds." : "Only the workspace owner can roll back." }
+        : {}) }, "Roll back") as HTMLButtonElement;
+    const retryBtn = stage === "failed"
+      ? h("button", { class: "btn btn-primary btn-small", type: "button" }, "Retry backup") as HTMLButtonElement
+      : null;
+    retryBtn?.addEventListener("click", () => actions.onBackupNow(retryBtn));
     const manifest = backup.manifest;
     const fingerprint = manifest?.schemaFingerprint;
-    const tr = h("tr", {},
+    const when = backup.finishedAt ?? backup.startedAt ?? backup.createdAt ?? null;
+    const tr = h("tr", { "data-backup-id": backup.id },
       h("td", { class: "cell-main" },
         h("div", { style: "display:flex;gap:10px;align-items:center;flex-wrap:wrap" },
-          h("b", {}, absoluteTime(backup.finishedAt ?? backup.startedAt)), backupPill(backup)),
+          h("b", {}, when ? absoluteTime(when) : "Just now"), backupPill(backup),
+          backup.kind === "pre_restore"
+            ? h("span", { class: "pill pill-warn" }, "Pre-restore safety")
+            : backup.kind === "manual" ? h("span", { class: "pill" }, "Manual") : null),
+        backup.label ? h("div", { class: "db-meta" }, backup.label) : null,
+        progressSteps(backup),
         h("div", { class: "db-meta mono" },
-          `${shortId(backup.id)}${fingerprint ? ` · ${fingerprint.tables} tables · ${fingerprint.sequences} sequences` : ""}${manifest?.postgresVersion ? ` · PG ${manifest.postgresVersion}` : ""}`),
-        backup.error ? h("div", { class: "db-meta", style: "color:var(--red)" }, backup.error) : null,
+          `${shortId(backup.id)}${fingerprint ? ` · ${fingerprint.tables} tables · ${fingerprint.sequences} sequences` : ""}${manifest?.postgresVersion ? ` · PG ${manifest.postgresVersion}` : ""}${isInProgress(backup) && when ? ` · started ${relativeTime(when)}` : ""}`),
+        backup.error ? h("div", { class: "db-meta", style: "color:var(--red)", role: "alert" }, backup.error) : null,
         backup.sha256 ? h("div", { class: "sha", title: backup.sha256 }, `sha256 ${backup.sha256.slice(0, 24)}…`) : null,
       ),
       h("td", { class: "num", "data-label": "Size" }, formatBytes(backup.sizeBytes)),
       h("td", { class: "num", "data-label": "Duration" },
         formatDuration(manifest?.durationMs ?? null)),
       h("td", { "data-label": "Actions" },
-        h("div", { class: "actions" }, verifyBtn, downloadBtn, restoreBtn)),
+        h("div", { class: "actions" }, ...(retryBtn ? [retryBtn] : []), verifyBtn, downloadBtn, restoreBtn, rollbackBtn)),
     );
     verifyBtn.addEventListener("click", () => void toggleVerifications(tr, backup));
     downloadBtn.addEventListener("click", async () => {
@@ -163,21 +279,22 @@ function backupsTab(
       } catch (error) { toast(errText(error), "error"); }
       finally { busyButton(downloadBtn, false); }
     });
-    restoreBtn.addEventListener("click", () => restoreDialog(backup, db, restoreBtn));
+    restoreBtn.addEventListener("click", () => restoreDialog(backup, db, restoreBtn, actions.onQueued));
+    rollbackBtn.addEventListener("click", () => rollbackDialog(backup, db, rollbackBtn, actions.onQueued));
     return tr;
   };
   const tbody = h("tbody", {}, ...backups.map(rowFor));
-  const wrap = h("div", { class: "ledger" },
+  const wrap = h("div", {}, header, h("div", { class: "ledger" },
     h("table", {},
-      h("caption", { class: "sr-only" }, `Backups for ${db.name} with verification proof, download and restore`),
+      h("caption", { class: "sr-only" }, `Restore points for ${db.name} with progress, verification proof, download, restore and rollback`),
       h("thead", {}, h("tr", {},
-        h("th", { scope: "col" }, "Backup"),
+        h("th", { scope: "col" }, "Restore point"),
         h("th", { scope: "col", class: "num" }, "Size"),
         h("th", { scope: "col", class: "num" }, "Duration"),
         h("th", { scope: "col", class: "num" }, "Actions"),
       )),
       tbody,
-    ));
+    )));
   if (nextCursor) {
     let cursor: string | null = nextCursor;
     const moreBtn = h("button", { class: "btn btn-ghost btn-small", type: "button" },
@@ -390,40 +507,122 @@ function settingsTab(db: Database, ctx: Ctx): HTMLElement {
 
 export function databaseScreen(ctx: Ctx, id: string, initialTab?: "settings"): HTMLElement {
   const root = h("div", {}, spinner("Loading database…"));
+  let pollTimer: number | undefined;
+  const stopPolling = () => {
+    if (pollTimer !== undefined) window.clearInterval(pollTimer);
+    pollTimer = undefined;
+  };
   const render = ([db, backupsResult, policy]: [Database, { backups: Backup[]; nextCursor: string | null }, Policy]) => {
-      const backupBtn = h("button", { class: "btn btn-primary", type: "button" }, "Back up now") as HTMLButtonElement;
-      backupBtn.addEventListener("click", async () => {
-        busyButton(backupBtn, true, "Queueing…");
-        try {
-          await api.backupNow(db.id);
-          toast("Backup queued. Verification follows automatically — refresh in a moment for proof.");
-          window.setTimeout(ctx.rerender, 2500);
-        } catch (error) { toast(errText(error), "error"); busyButton(backupBtn, false); }
-      });
-
-      const latestRestorable = backupsResult.backups.find((b) => b.status === "succeeded");
-      const restoreLatestBtn = h("button", { class: "btn btn-ghost", type: "button",
-        ...(!latestRestorable || !roleAtLeast(ctx.me, "owner")
-          ? { disabled: true, title: !latestRestorable ? "No successful backup to restore yet." : "Only the workspace owner can restore backups." }
-          : {}) }, "Restore latest backup") as HTMLButtonElement;
-      restoreLatestBtn.addEventListener("click", () => {
-        if (latestRestorable) restoreDialog(latestRestorable, db, restoreLatestBtn);
-      });
+      stopPolling();
+      let backups = backupsResult.backups;
+      let nextCursor = backupsResult.nextCursor;
+      let currentTab: "Backups" | "Verification" | "Policy" | "Settings" =
+        initialTab === "settings" ? "Settings" : "Backups";
       const tabNames = ["Backups", "Verification", "Policy", "Settings"] as const;
       const tabBar = h("div", { class: "tabs", role: "tablist", "aria-label": "Database sections" });
       const tabBody = h("div", { role: "tabpanel" });
+      const backupBtn = h("button", { class: "btn btn-primary", type: "button" }, "Back up now") as HTMLButtonElement;
+
       const renderTab = (name: typeof tabNames[number]) => {
+        currentTab = name;
         for (const button of Array.from(tabBar.children)) {
           button.setAttribute("aria-selected", button.textContent === name ? "true" : "false");
         }
         tabBody.replaceChildren(
           name === "Backups" || name === "Verification"
-            ? backupsTab(db, backupsResult.backups, ctx, backupsResult.nextCursor)
+            ? backupsTab(db, backups, ctx, nextCursor, {
+                onBackupNow: (btn) => void startBackup(btn),
+                onQueued: () => { void refreshBackups(); startPolling(); },
+                busy: backups.some(isInProgress),
+              })
           : name === "Policy" ? policyTab(db, policy, ctx.rerender, ctx)
           : settingsTab(db, ctx));
+        const busy = backups.some(isInProgress);
+        backupBtn.disabled = busy || db.status === "paused";
+        backupBtn.textContent = busy ? "Backup in progress…" : "Back up now";
       };
+
+      const refreshBackups = async (): Promise<void> => {
+        const previous = new Map(backups.map((b) => [b.id, stageOf(b)]));
+        const page = await api.backups(db.id);
+        const pageIds = new Set(page.backups.map((b) => b.id));
+        // Keep older pages the user already loaded below the fresh first page.
+        backups = [...page.backups, ...backups.filter((b) => !pageIds.has(b.id) && !b.id.startsWith("optimistic-"))];
+        nextCursor = page.nextCursor;
+        for (const backup of page.backups) {
+          const before = previous.get(backup.id);
+          const now = stageOf(backup);
+          if (before && before !== now && now === "verified") {
+            toast("Backup verified. It is now a restore point.");
+            apiCache.invalidate(`database:${db.id}`);
+            apiCache.invalidate("databases");
+          }
+          if (before && before !== now && now === "failed") {
+            toast(`Backup failed: ${backup.error ?? "unknown error"}`, "error");
+          }
+        }
+        if (currentTab === "Backups" || currentTab === "Verification") renderTab(currentTab);
+        else {
+          const busy = backups.some(isInProgress);
+          backupBtn.disabled = busy || db.status === "paused";
+          backupBtn.textContent = busy ? "Backup in progress…" : "Back up now";
+        }
+        if (!backups.some(isInProgress)) stopPolling();
+      };
+
+      const startPolling = () => {
+        if (pollTimer !== undefined) return;
+        pollTimer = window.setInterval(() => {
+          if (!root.isConnected) { stopPolling(); return; }
+          void refreshBackups().catch(() => { /* transient; next tick retries */ });
+        }, 2500);
+      };
+
+      const startBackup = async (invoker: HTMLButtonElement): Promise<void> => {
+        if (backups.some(isInProgress)) return;
+        // Optimistic row: the backup is in the list the moment it is
+        // clicked, then reconciled with the real queued row from the API.
+        const optimistic: Backup = {
+          id: `optimistic-${Date.now()}`, databaseId: db.id, status: "queued",
+          stage: "queued", kind: "manual", label: null,
+          createdAt: new Date().toISOString(), startedAt: null, finishedAt: null,
+          sizeBytes: null, sha256: null, manifest: null, error: null,
+        };
+        backups = [optimistic, ...backups];
+        if (currentTab !== "Backups") currentTab = "Backups";
+        renderTab("Backups");
+        busyButton(invoker, true, "Queueing…");
+        try {
+          const result = await api.backupNow(db.id);
+          toast(result.deduped
+            ? "A backup is already in progress. Showing its live state."
+            : "Backup queued. Progress shows in the list, no refresh needed.");
+          await refreshBackups();
+          startPolling();
+        } catch (error) {
+          backups = backups.filter((b) => b.id !== optimistic.id);
+          renderTab(currentTab);
+          toast(errText(error), "error");
+        } finally {
+          busyButton(invoker, false);
+          const busy = backups.some(isInProgress);
+          backupBtn.disabled = busy || db.status === "paused";
+          backupBtn.textContent = busy ? "Backup in progress…" : "Back up now";
+        }
+      };
+      backupBtn.addEventListener("click", () => void startBackup(backupBtn));
+
+      const latestRestorable = backups.find((b) => b.status === "succeeded");
+      const restoreLatestBtn = h("button", { class: "btn btn-ghost", type: "button",
+        ...(!latestRestorable || !roleAtLeast(ctx.me, "owner")
+          ? { disabled: true, title: !latestRestorable ? "No successful backup to restore yet." : "Only the workspace owner can restore backups." }
+          : {}) }, "Restore latest backup") as HTMLButtonElement;
+      restoreLatestBtn.addEventListener("click", () => {
+        if (latestRestorable) restoreDialog(latestRestorable, db, restoreLatestBtn,
+          () => { void refreshBackups(); startPolling(); });
+      });
       for (const name of tabNames) {
-        const button = h("button", { type: "button", role: "tab", "aria-selected": name === "Backups" ? "true" : "false" }, name);
+        const button = h("button", { type: "button", role: "tab", "aria-selected": name === currentTab ? "true" : "false" }, name);
         button.addEventListener("click", () => renderTab(name));
         tabBar.append(button);
       }
@@ -455,7 +654,9 @@ export function databaseScreen(ctx: Ctx, id: string, initialTab?: "settings"): H
           h("div", { style: "display:flex;gap:10px;flex-wrap:wrap" }, restoreLatestBtn, backupBtn)),
         summary, tabBar, tabBody,
       );
-      renderTab(initialTab === "settings" ? "Settings" : "Backups");
+      renderTab(currentTab);
+      // In-progress backups survive refresh/tab switch: resume live updates.
+      if (backups.some(isInProgress)) startPolling();
   };
   void swr(`database:${id}`,
     () => Promise.all([api.database(id), api.backups(id), api.policy(id)]),

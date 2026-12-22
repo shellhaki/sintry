@@ -333,6 +333,7 @@ const PERMANENT_ERROR_CODES = new Set([
   "manifest_missing",
   "manifest_invalid",
   "backup_corrupt",
+  "safety_backup_failed",
   "crypto_error",
 ]);
 

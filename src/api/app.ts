@@ -250,6 +250,10 @@ type BackupRow = {
   storage_target_id?: string | null;
   connection_string_encrypted?: string;
   created_at?: string | Date;
+  verification_status?: string | null;
+  verify_active?: boolean | null;
+  kind?: string | null;
+  label?: string | null;
 };
 type VerificationRow = {
   id: string;
@@ -362,10 +366,26 @@ function serializeBackup(row: BackupRow) {
     schemaFingerprint: m.schemaFingerprint ?? null,
     durationMs: m.durationMs ?? null,
   };
+  const verificationStatus = row.verification_status ?? null;
+  // One stage the UI can render as progress: queued -> running (dump and
+  // upload stream together) -> verifying -> verified, or failed.
+  const stage =
+    row.status === "queued" ? "queued"
+    : row.status === "running" ? "running"
+    : row.status === "failed" ? "failed"
+    : row.status === "succeeded" && verificationStatus === "passed" ? "verified"
+    : row.status === "succeeded" && verificationStatus === "failed" ? "verification_failed"
+    : row.status === "succeeded" && (row.verify_active || verificationStatus === "running" || verificationStatus === "queued") ? "verifying"
+    : row.status;
   return {
     id: row.id,
     databaseId: row.database_id,
     status: row.status,
+    stage,
+    verificationStatus,
+    kind: row.kind ?? "scheduled",
+    label: row.label ?? null,
+    createdAt: toIso(row.created_at ?? null),
     startedAt: toIso(row.started_at),
     finishedAt: toIso(row.finished_at),
     sizeBytes: toNumberOrNull(row.size_bytes),
@@ -449,6 +469,13 @@ const restoreSchema = z
   .object({
     targetConnectionString: z.string().trim().min(1).max(2048),
     confirmDatabaseName: z.string().trim().min(1).max(255).optional(),
+    skipSafetyBackup: z.boolean().optional(),
+  })
+  .strict();
+const rollbackSchema = z
+  .object({
+    confirmDatabaseName: z.string().trim().min(1).max(255).optional(),
+    skipSafetyBackup: z.boolean().optional(),
   })
   .strict();
 const webhookEventSchema = z.enum(["alert.opened", "alert.resolved", "webhook.test"]);
@@ -727,6 +754,80 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
     return row;
   }
 
+  /**
+   * Queue a backup as a visible row from the first moment: insert the
+   * backups row in 'queued' state, then enqueue the job carrying its id.
+   * The worker updates that same row through running/succeeded/failed, so
+   * the Backups tab shows progress immediately and after a refresh.
+   * Deduped requests return the in-flight backup instead of a second row.
+   */
+  async function queueBackup(
+    database: DatabaseRow,
+    requestedBy: string,
+    opts?: { kind?: "manual" | "pre_restore"; label?: string },
+  ): Promise<{ jobId: string; backupId: string | null; deduped: boolean }> {
+    const active = await db.query<{ id: string; payload: unknown }>(
+      `SELECT id, payload FROM jobs
+        WHERE kind = $1 AND status IN ('queued', 'running')
+          AND payload ->> $2::text = $3::text
+        ORDER BY created_at ASC LIMIT 1`,
+      ["backup", "databaseId", database.id],
+    );
+    const existingPayload = parseJsonColumn(active[0]?.payload);
+    const existingBackupId =
+      typeof existingPayload === "object" && existingPayload !== null &&
+      typeof (existingPayload as Record<string, unknown>).backupId === "string"
+        ? String((existingPayload as Record<string, unknown>).backupId)
+        : null;
+    if (active[0]) {
+      // A still-queued backup will capture the same pre-restore state;
+      // relabel it so the timeline shows it as the safety snapshot.
+      if (opts?.kind === "pre_restore" && existingBackupId) {
+        await db.query(
+          `UPDATE backups SET kind = $2, label = $3 WHERE id = $1 AND status = $4`,
+          [existingBackupId, "pre_restore", opts.label ?? null, "queued"],
+        ).catch(() => {});
+      }
+      return { jobId: active[0].id, backupId: existingBackupId, deduped: true };
+    }
+
+    const backupId = crypto.randomUUID();
+    await db.query(
+      `INSERT INTO backups (id, org_id, database_id, storage_target_id, status, kind, label)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [backupId, database.org_id, database.id, database.storage_target_id, "queued",
+       opts?.kind ?? "manual", opts?.label ?? null],
+    );
+    try {
+      const { jobId, deduped } = await enqueueIfAbsent(
+        db, "backup", { databaseId: database.id, backupId, requestedBy },
+        { orgId: database.org_id },
+      );
+      if (deduped) {
+        // Lost a race: remove our row, report the winner's backup.
+        await db.query(`DELETE FROM backups WHERE id = $1`, [backupId]).catch(() => {});
+        const winner = await db.query<{ id: string; payload: unknown }>(
+          `SELECT id, payload FROM jobs
+            WHERE kind = $1 AND status IN ('queued', 'running')
+              AND payload ->> $2::text = $3::text
+            ORDER BY created_at ASC LIMIT 1`,
+          ["backup", "databaseId", database.id],
+        );
+        const winnerPayload = parseJsonColumn(winner[0]?.payload);
+        const winnerBackupId =
+          typeof winnerPayload === "object" && winnerPayload !== null &&
+          typeof (winnerPayload as Record<string, unknown>).backupId === "string"
+            ? String((winnerPayload as Record<string, unknown>).backupId)
+            : null;
+        return { jobId, backupId: winnerBackupId, deduped: true };
+      }
+      return { jobId, backupId, deduped: false };
+    } catch (err) {
+      await db.query(`DELETE FROM backups WHERE id = $1`, [backupId]).catch(() => {});
+      throw err;
+    }
+  }
+
   async function getStorageTarget(c: AppContext, id: string): Promise<StorageTargetRow> {
     const rows = await db.query<StorageTargetRow>(
       `SELECT id, org_id, name, kind, bucket, endpoint, region, credentials_encrypted
@@ -831,7 +932,7 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
   async function getBackup(c: AppContext, id: string): Promise<BackupRow> {
     const rows = await db.query<BackupRow>(
       `SELECT b.id, b.database_id, b.status, b.started_at, b.finished_at,
-              b.size_bytes, b.sha256, b.object_key, b.manifest, b.error,
+              b.size_bytes, b.sha256, b.object_key, b.manifest, b.error, b.kind, b.label, b.created_at,
               COALESCE(b.storage_target_id, d.storage_target_id) AS storage_target_id,
               d.name AS database_name,
               d.connection_string_encrypted AS connection_string_encrypted
@@ -1500,12 +1601,10 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
     );
     await audit(c, "database.connected", "database", id, { provider: parsed.provider });
     // Turning on watch enqueues the first backup (and its verification) now.
-    const { jobId } = await enqueueIfAbsent(
-      db, "backup", { databaseId: id, requestedBy: c.get("userId") }, { orgId },
-    );
     const row = await getDatabase(c, id);
+    const { jobId, backupId } = await queueBackup(row, c.get("userId"));
     return c.json(
-      { ...serializeDatabase(row), warnings: parsed.warnings, firstBackupJobId: jobId },
+      { ...serializeDatabase(row), warnings: parsed.warnings, firstBackupJobId: jobId, firstBackupId: backupId },
       201,
     );
   });
@@ -1644,12 +1743,9 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
         409,
       );
     }
-    const { jobId, deduped } = await enqueueIfAbsent(
-      db, "backup", { databaseId: id, requestedBy: c.get("userId") },
-      { orgId: c.get("orgId") },
-    );
-    await audit(c, "database.backup_requested", "database", id, { jobId, deduped });
-    return c.json({ jobId, status: "queued", deduped }, 202);
+    const { jobId, backupId, deduped } = await queueBackup(database, c.get("userId"));
+    await audit(c, "database.backup_requested", "database", id, { jobId, backupId, deduped });
+    return c.json({ jobId, backupId, status: "queued", deduped }, 202);
   });
 
   app.get("/v1/databases/:id/backups", async (c) => {
@@ -1658,9 +1754,20 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
     const { limit, cursor } = pageParams(c);
     const rows = await db.query<BackupRow>(
       `SELECT b.id, b.database_id, b.status, b.started_at, b.finished_at,
-              b.size_bytes, b.sha256, b.object_key, b.manifest, b.error, b.created_at
+              b.size_bytes, b.sha256, b.object_key, b.manifest, b.error, b.created_at, b.kind, b.label,
+              v.status AS verification_status,
+              EXISTS (
+                SELECT 1 FROM jobs j
+                 WHERE j.kind = 'verify' AND j.status IN ('queued', 'running')
+                   AND j.payload ->> 'backupId' = b.id::text
+              ) AS verify_active
          FROM backups b
          JOIN databases d ON d.id = b.database_id
+         LEFT JOIN LATERAL (
+           SELECT status FROM verifications
+            WHERE backup_id = b.id
+            ORDER BY created_at DESC, id DESC LIMIT 1
+         ) v ON true
         WHERE b.database_id = $1 AND d.org_id = $2
           AND ($3::timestamptz IS NULL OR (b.created_at, b.id) < ($3::timestamptz, $4::uuid))
         ORDER BY b.created_at DESC, b.id DESC LIMIT $5`,
@@ -2016,6 +2123,73 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
     return c.json({ url, expiresInSeconds: DOWNLOAD_TTL_SECONDS });
   });
 
+  /**
+   * Enqueue a restore. When it overwrites the source database, a labeled
+   * pre-restore safety backup is queued first and its id rides in the
+   * restore payload: the worker waits for it and blocks the destructive
+   * restore if it fails, unless the owner explicitly skipped it. That
+   * safety snapshot is itself a restore point, so a mistaken restore can
+   * be rolled back.
+   */
+  async function enqueueRestore(
+    c: AppContext,
+    backup: BackupRow,
+    opts: {
+      targetConnectionStringEncrypted: string;
+      overwritesSource: boolean;
+      skipSafetyBackup?: boolean | undefined;
+      action: "backup.restore_requested" | "backup.rollback_requested";
+      targetHost?: string;
+      targetDatabase?: string;
+      warnings?: string[];
+    },
+  ) {
+    // A second restore for the same backup while one is queued/running
+    // would dedupe onto the first job and could bypass its safety
+    // snapshot. Refuse clearly instead.
+    const activeRestore = await db.query<{ id: string }>(
+      `SELECT id, payload FROM jobs
+        WHERE kind = $1 AND status IN ('queued', 'running')
+          AND payload ->> $2::text = $3::text
+        ORDER BY created_at ASC LIMIT 1`,
+      ["restore", "backupId", backup.id],
+    );
+    if (activeRestore[0]) {
+      throw new SintryError(
+        "restore_in_progress",
+        "A restore of this backup is already queued or running. Wait for it to finish before requesting another.",
+        409,
+      );
+    }
+    let safetyBackupId: string | null = null;
+    if (opts.overwritesSource && !opts.skipSafetyBackup) {
+      const database = await getDatabase(c, backup.database_id);
+      const safety = await queueBackup(database, c.get("userId"), {
+        kind: "pre_restore",
+        label: `Pre-restore safety \u00b7 snapshot of current state before restore`,
+      });
+      safetyBackupId = safety.backupId;
+    }
+    const { jobId, deduped } = await enqueueIfAbsent(db, "restore", {
+      backupId: backup.id,
+      databaseId: backup.database_id,
+      targetConnectionStringEncrypted: opts.targetConnectionStringEncrypted,
+      requestedBy: c.get("userId"),
+      ...(safetyBackupId ? { safetyBackupId } : {}),
+      ...(opts.skipSafetyBackup ? { skipSafetyBackup: true } : {}),
+    }, { orgId: c.get("orgId"), maxAttempts: safetyBackupId ? 5 : 1 });
+    await audit(c, opts.action, "backup", backup.id, {
+      databaseId: backup.database_id,
+      jobId,
+      safetyBackupId,
+      skipSafetyBackup: opts.skipSafetyBackup ?? false,
+      targetHost: opts.targetHost,
+      targetDatabase: opts.targetDatabase,
+      warnings: opts.warnings,
+    });
+    return { jobId, deduped, safetyBackupId };
+  }
+
   app.post("/v1/backups/:id/restore", async (c) => {
     requireRole(c, "owner", "restore backups");
     const id = paramId(c);
@@ -2029,15 +2203,14 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
       );
     }
     const target = parseStrict(body.targetConnectionString);
-
-    // Restoring over the source database needs the typed database name.
+    let sameDatabase = false;
     if (backup.connection_string_encrypted) {
       const sourcePlain = await decryptString(
         env.SINTRY_MASTER_KEY,
         backup.connection_string_encrypted,
       );
       const source = parseConnectionString(sourcePlain);
-      const sameDatabase =
+      sameDatabase =
         source.host === target.host &&
         source.port === target.port &&
         source.database === target.database;
@@ -2052,25 +2225,72 @@ export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
         }
       }
     }
-
     const targetConnectionStringEncrypted = await encryptString(
       env.SINTRY_MASTER_KEY,
       body.targetConnectionString,
     );
-    const { jobId, deduped } = await enqueueIfAbsent(db, "restore", {
-      backupId: id,
-      databaseId: backup.database_id,
+    const result = await enqueueRestore(c, backup, {
       targetConnectionStringEncrypted,
-      requestedBy: c.get("userId"),
-    }, { orgId: c.get("orgId"), maxAttempts: 1 });
-    await audit(c, "backup.restore_requested", "backup", id, {
-      databaseId: backup.database_id,
-      jobId,
+      overwritesSource: sameDatabase,
+      skipSafetyBackup: body.skipSafetyBackup,
+      action: "backup.restore_requested",
       targetHost: target.host,
       targetDatabase: target.database,
       warnings: target.warnings,
     });
-    return c.json({ jobId, status: "queued", deduped, warnings: target.warnings }, 202);
+    return c.json({ ...result, status: "queued", warnings: target.warnings }, 202);
+  });
+
+  /**
+   * Roll back the source database to this restore point. Uses the stored
+   * source connection (never shown), typed-name confirmation, and the
+   * same pre-restore safety snapshot so the rollback itself is undoable.
+   * Restore points are discrete backups, not continuous WAL PITR.
+   */
+  app.post("/v1/backups/:id/rollback", async (c) => {
+    requireRole(c, "owner", "roll back databases");
+    const id = paramId(c);
+    const body = await parseBody(c, rollbackSchema);
+    const backup = await getBackup(c, id);
+    if (backup.status !== "succeeded") {
+      throw new SintryError(
+        "backup_not_restorable",
+        "That restore point did not finish successfully, so it cannot be rolled back to.",
+        409,
+      );
+    }
+    if (!backup.connection_string_encrypted) {
+      throw new SintryError(
+        "source_connection_missing",
+        "Sintry no longer has the source connection for this database, so it cannot roll back in place. Use Restore with a target connection string instead.",
+        409,
+      );
+    }
+    const sourcePlain = await decryptString(
+      env.SINTRY_MASTER_KEY,
+      backup.connection_string_encrypted,
+    );
+    const source = parseConnectionString(sourcePlain);
+    const typed = body.confirmDatabaseName;
+    if (typed !== source.database && typed !== backup.database_name) {
+      throw new SintryError(
+        "restore_confirmation_required",
+        `Rolling back replaces the current contents of ${backup.database_name ?? source.database}. Type the database name (${backup.database_name ?? source.database}) to confirm.`,
+        400,
+      );
+    }
+    const result = await enqueueRestore(c, backup, {
+      // Stored source connection is already master-key encrypted in the
+      // exact format the restore worker decrypts.
+      targetConnectionStringEncrypted: backup.connection_string_encrypted,
+      overwritesSource: true,
+      skipSafetyBackup: body.skipSafetyBackup,
+      action: "backup.rollback_requested",
+      targetHost: source.host,
+      targetDatabase: source.database,
+      warnings: [],
+    });
+    return c.json({ ...result, status: "queued", warnings: [] }, 202);
   });
 
   // -- alerts ----------------------------------------------------------------------

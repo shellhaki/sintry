@@ -2110,3 +2110,16 @@ html[data-theme="dark"] .landing.sb,.landing.sb{--sb-bg:#171717;--sb-card:#1c1c1
 .cs.toolbar-select .cs-trigger{min-height:36px;border-radius:8px;font-size:13.5px;background:var(--surface)}
 .cs.toolbar-select .cs-list{right:auto;min-width:100%;width:max-content;max-width:280px}
 @media (prefers-reduced-motion:reduce){.cs-list,.cs-chevron{transition:none}}
+
+/* Backup progress + restore points */
+.backup-steps{display:flex;gap:14px;flex-wrap:wrap;margin:8px 0 4px}
+.backup-step{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--faint)}
+.backup-step-dot{width:8px;height:8px;border-radius:99px;background:var(--line-strong);flex:none}
+.backup-step.is-done{color:var(--secondary)}
+.backup-step.is-done .backup-step-dot{background:#3ecf8e}
+.backup-step.is-active{color:var(--text);font-weight:550}
+.backup-step.is-active .backup-step-dot{background:#3ecf8e;animation:backup-pulse 1.2s ease-in-out infinite}
+.backup-step.is-failed{color:var(--red)}
+.backup-step.is-failed .backup-step-dot{background:var(--red)}
+@keyframes backup-pulse{0%,100%{opacity:1}50%{opacity:.35}}
+@media (prefers-reduced-motion:reduce){.backup-step.is-active .backup-step-dot{animation:none}}

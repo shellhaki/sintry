@@ -14,6 +14,8 @@ export const jobPayloadSchema = z.object({
   backupId: z.string().uuid().optional(),
   targetConnectionStringEncrypted: z.string().optional(),
   requestedBy: z.string().uuid().optional(),
+  safetyBackupId: z.string().uuid().optional(),
+  skipSafetyBackup: z.boolean().optional(),
 });
 export type JobPayload = z.infer<typeof jobPayloadSchema>;
 
