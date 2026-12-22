@@ -324,6 +324,27 @@ describe("S3Storage small objects", () => {
     }
   });
 
+  test("normalizes single-slash scheme and duplicated R2 suffix in endpoint", async () => {
+    const seen: string[] = [];
+    const storage = new S3Storage(
+      {
+        endpoint:
+          "https:/acct123.r2.cloudflarestorage.com.r2.cloudflarestorage.com",
+        bucket: BUCKET,
+        accessKeyId: ACCESS_KEY,
+        secretAccessKey: SECRET_KEY,
+      },
+      (async (input: URL | RequestInfo) => {
+        seen.push(String(input));
+        return new Response(null, { status: 200 });
+      }) as typeof fetch,
+    );
+    await storage.testWrite();
+    expect(seen[0]).toStartWith(
+      "https://acct123.r2.cloudflarestorage.com/backups/.sintry-probe/",
+    );
+  });
+
   test("testWrite puts and deletes a probe, leaving nothing behind", async () => {
     const storage = makeStorage();
     await storage.testWrite();

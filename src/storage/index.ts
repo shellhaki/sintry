@@ -30,6 +30,22 @@ export interface StorageConfig {
   partSizeBytes?: number;
 }
 
+/**
+ * Repairs two copy-paste endpoint typos seen in production secrets:
+ * a single slash after the scheme (`https:/host`) and a duplicated
+ * Cloudflare R2 suffix (`<acct>.r2.cloudflarestorage.com.r2.…`), which
+ * otherwise fails DNS/TLS and surfaces only as "could not reach the
+ * storage endpoint". Anything else is left for schema validation.
+ */
+export function normalizeStorageEndpoint(value: string): string {
+  let endpoint = value.trim().replace(/^(https?):\/(?!\/)/i, "$1://");
+  endpoint = endpoint.replace(
+    /(\.r2\.cloudflarestorage\.com)(\.r2\.cloudflarestorage\.com)+(?=[:/?#]|$)/i,
+    "$1",
+  );
+  return endpoint;
+}
+
 const DEFAULT_REGION = "us-east-1";
 const DEFAULT_PART_SIZE = 8 * 1024 * 1024;
 const MAX_PARTS = 10000;
@@ -165,7 +181,10 @@ export class S3Storage {
   private readonly fetchFn: typeof fetch;
 
   constructor(config: StorageConfig, fetchFn?: typeof fetch) {
-    const parsed = configSchema.safeParse(config);
+    const parsed = configSchema.safeParse({
+      ...config,
+      endpoint: normalizeStorageEndpoint(config.endpoint),
+    });
     if (!parsed.success) {
       const fields = [...new Set(parsed.error.issues.map((i) => String(i.path[0] ?? "config")))];
       throw storageError(`Invalid storage configuration: ${fields.join(", ")}.`, 500);
