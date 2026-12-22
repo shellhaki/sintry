@@ -195,10 +195,13 @@ export class S3Storage {
     this.secretAccessKey = parsed.data.secretAccessKey;
     this.region = parsed.data.region ?? DEFAULT_REGION;
     this.partSizeBytes = parsed.data.partSizeBytes ?? DEFAULT_PART_SIZE;
-    // Wrap global fetch: calling it as this.fetchFn() loses its binding
-    // and throws in Cloudflare Workers ("could not reach the storage
-    // endpoint" on every API-side storage request, while Bun was fine).
-    this.fetchFn = fetchFn ?? (((input, init) => fetch(input, init)) as typeof fetch);
+    // Always wrap: calling fetch as this.fetchFn() loses its binding and
+    // throws Illegal invocation in Cloudflare Workers. The API passes
+    // `deps.fetchFn ?? fetch` in explicitly, so wrapping only the default
+    // left the storage-page write test broken while direct probes passed.
+    const impl = fetchFn;
+    this.fetchFn = ((input: RequestInfo | URL, init?: RequestInit) =>
+      impl ? impl.call(globalThis, input, init) : fetch(input, init)) as typeof fetch;
   }
 
   private objectUrl(key: string): URL {
@@ -296,8 +299,11 @@ export class S3Storage {
     }
     try {
       return await this.fetchFn(url.toString(), init);
-    } catch {
-      throw storageError("Storage request failed: could not reach the storage endpoint.");
+    } catch (err) {
+      // Error name only (TypeError/AbortError/...): diagnosable, no
+      // endpoint, credentials or provider body leaks.
+      const name = err instanceof Error && /^[A-Za-z]+$/.test(err.name) ? ` (${err.name})` : "";
+      throw storageError(`Storage request failed: could not reach the storage endpoint${name}.`);
     } finally {
       clearTimeout(timer);
     }

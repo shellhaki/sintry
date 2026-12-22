@@ -363,6 +363,24 @@ describe("S3Storage small objects", () => {
     }
   });
 
+  test("injected global fetch keeps its binding (API passes fetchFn)", async () => {
+    // Regression: the API does `const fetchFn = deps.fetchFn ?? fetch` and
+    // passes it in, so the constructor default-wrap never applied and
+    // this.fetchFn() threw Illegal invocation in Workers on the storage
+    // page write test, while a direct S3Storage probe passed.
+    const original = globalThis.fetch;
+    const workersFetch = function (this: unknown, input: any, init?: any) {
+      if (this !== undefined && this !== globalThis) throw new TypeError("Illegal invocation");
+      return original(input, init);
+    } as typeof fetch;
+    const storage = new S3Storage(
+      { endpoint, bucket: BUCKET, accessKeyId: ACCESS_KEY, secretAccessKey: SECRET_KEY },
+      workersFetch,
+    );
+    await storage.testWrite();
+    expect(objects.size).toBe(0);
+  });
+
   test("testWrite puts and deletes a probe, leaving nothing behind", async () => {
     const storage = makeStorage();
     await storage.testWrite();

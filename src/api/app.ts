@@ -551,7 +551,10 @@ const DATABASE_SELECT = `
 
 export function createApp(deps: AppDeps): Hono<{ Variables: Variables }> {
   const { db, env } = deps;
-  const fetchFn = deps.fetchFn ?? fetch;
+  // Wrap global fetch so it never loses its binding in Workers when
+  // stored/passed around (storage, webhooks, email).
+  const fetchFn: typeof fetch =
+    deps.fetchFn ?? (((input, init) => fetch(input, init)) as typeof fetch);
   const app = new Hono<{ Variables: Variables }>();
 
   // -- shared helpers --------------------------------------------------------
